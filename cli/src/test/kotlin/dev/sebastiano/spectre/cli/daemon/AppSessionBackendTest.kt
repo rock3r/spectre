@@ -44,6 +44,7 @@ class AppSessionBackendTest {
             val windows = x11.windows(pinned)
             assertEquals(AppWindowDiscovery.Complete, windows.discovery)
             val window = windows.windows.single()
+            assertEquals("w0", window.providerKey)
             assertEquals("123", window.nativeId)
             assertEquals("Fixture", window.title)
             assertEquals(AccessibilityRect(0, 0, 100, 80), window.outerFrame)

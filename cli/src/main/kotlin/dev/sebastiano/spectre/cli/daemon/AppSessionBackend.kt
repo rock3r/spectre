@@ -192,6 +192,7 @@ internal class HelperSessionAppSessionBackend(
                     ?: throw IllegalArgumentException("window $position is not an object")
             AppWindowSummary(
                 index = intField(window, "index") ?: position,
+                providerKey = stringField(window, "providerKey"),
                 nativeId = stringField(window, "nativeId"),
                 title = stringField(window, "title"),
                 outerFrame = rectField(window, "outerFrame"),
