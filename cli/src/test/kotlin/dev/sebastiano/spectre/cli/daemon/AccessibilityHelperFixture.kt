@@ -112,6 +112,7 @@ object AccessibilityHelperFixture {
                 add(
                     buildJsonObject {
                         put("index", 0)
+                        put("providerKey", "w0")
                         put("nativeId", "123")
                         put("title", "Fixture")
                         put(
