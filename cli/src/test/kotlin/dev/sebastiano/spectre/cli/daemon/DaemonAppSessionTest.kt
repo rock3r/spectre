@@ -148,6 +148,83 @@ class DaemonAppSessionTest {
     }
 
     @Test
+    fun `native id and index selectors resolve through native windows to provider windows`() {
+        val snapshotWindows =
+            listOf(
+                AccessibilityWindow(
+                    "w0",
+                    "Second",
+                    AccessibilityRect(0, 0, 20, 20),
+                    BoundsSpace.Screen,
+                ),
+                AccessibilityWindow(
+                    "w1",
+                    "First",
+                    AccessibilityRect(0, 0, 10, 10),
+                    BoundsSpace.Screen,
+                ),
+            )
+        val nativeWindows =
+            listOf(
+                AppWindowSummary(
+                    index = 0,
+                    nativeId = "99",
+                    title = "First",
+                    outerFrame = AccessibilityRect(0, 0, 10, 10),
+                    contentFrame = AccessibilityRect(0, 0, 10, 10),
+                ),
+                AppWindowSummary(
+                    index = 1,
+                    nativeId = "100",
+                    title = "Second",
+                    outerFrame = AccessibilityRect(0, 0, 20, 20),
+                    contentFrame = AccessibilityRect(0, 0, 20, 20),
+                ),
+            )
+        val backend =
+            FakeAppSessionBackend(
+                snapshotAction = { _, _, _, _, _ ->
+                    AccessibilitySnapshotResponse.Success(
+                        snapshot(
+                            windows = snapshotWindows,
+                            nodes =
+                                listOf(
+                                    node("w0/root", null),
+                                    node("w1/root", null),
+                                ),
+                        )
+                    )
+                },
+                windowsAction = {
+                    AppSessionWindowList(AppWindowDiscovery.Complete, nativeWindows, emptyList())
+                },
+            )
+        val fixture = fixture(backend)
+
+        val byId =
+            assertIs<DaemonResponse.Opened>(
+                fixture.registry.handle(DaemonRequest.Open(pid = 44, window = "id:100"))
+            )
+        val byIdResult =
+            assertIs<DaemonResponse.AccessibilitySnapshotResult>(
+                fixture.registry.handle(DaemonRequest.AccessibilityTree(sessionId = byId.sessionId))
+            )
+        assertEquals(listOf("w0"), byIdResult.snapshot.windows.map { it.key })
+
+        val byIndex =
+            assertIs<DaemonResponse.Opened>(
+                fixture.registry.handle(DaemonRequest.Open(pid = 44, window = "0"))
+            )
+        val byIndexResult =
+            assertIs<DaemonResponse.AccessibilitySnapshotResult>(
+                fixture.registry.handle(
+                    DaemonRequest.AccessibilityTree(sessionId = byIndex.sessionId)
+                )
+            )
+        assertEquals(listOf("w1"), byIndexResult.snapshot.windows.map { it.key })
+    }
+
+    @Test
     fun `ambiguous title selector lists the candidate windows`() {
         val fixture =
             fixture(

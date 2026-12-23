@@ -1112,6 +1112,7 @@ pub struct ProcessWindow {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub outer: Option<(i32, i32, u32, u32)>,
 }
 
 /// Retained X11 connection and native-window bindings for one pinned process.
@@ -1307,6 +1308,11 @@ impl X11ProcessWindowSession {
             let wm_name = fetch_name(&self.api, self.display, xid as c_ulong)?;
             let xa_name = read_text_property(&self.api, self.display, xid as c_ulong, XA_WM_NAME)?;
             let title = net_name.or(wm_name).or(xa_name);
+            let extents = intern_atom(&self.api, self.display, "_NET_FRAME_EXTENTS")
+                .map(|atom| read_cardinal_list(&self.api, self.display, xid as c_ulong, atom))
+                .transpose()?
+                .unwrap_or_default();
+            let outer = outer_frame(x, y, width, height, &extents);
             Ok(Some(ProcessWindow {
                 xid,
                 title,
@@ -1314,9 +1320,34 @@ impl X11ProcessWindowSession {
                 y,
                 width,
                 height,
+                outer,
             }))
         }
     }
+}
+
+fn outer_frame(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    extents: &[u64],
+) -> Option<(i32, i32, u32, u32)> {
+    if extents.len() < 4 {
+        return None;
+    }
+    let left = i32::try_from(extents[0]).ok()?;
+    let right = i32::try_from(extents[1]).ok()?;
+    let top = i32::try_from(extents[2]).ok()?;
+    let bottom = i32::try_from(extents[3]).ok()?;
+    let outer_width = i64::from(width) + i64::from(left) + i64::from(right);
+    let outer_height = i64::from(height) + i64::from(top) + i64::from(bottom);
+    Some((
+        x.checked_sub(left)?,
+        y.checked_sub(top)?,
+        u32::try_from(outer_width.max(0)).ok()?,
+        u32::try_from(outer_height.max(0)).ok()?,
+    ))
 }
 
 unsafe fn read_cardinal_list(
@@ -1755,25 +1786,18 @@ mod tests {
 
     #[test]
     fn wayland_discovery_marks_partial_and_uses_provider_bindings() {
-        let snapshot = Snapshot {
-            schema_version: 2,
-            source: "os-accessibility",
-            captured_at: "now".into(),
-            windows: vec![Window {
-                key: "w0".into(),
-                title: Some("Rune".into()),
-                bounds: Rect {
-                    x: 0,
-                    y: 0,
-                    width: 640,
-                    height: 480,
-                },
-                bounds_space: "window",
-            }],
-            nodes: Vec::new(),
-            notes: Vec::new(),
-        };
-        let response = crate::accessibility::wayland_windows_response(7, snapshot);
+        let windows = vec![Window {
+            key: "w0".into(),
+            title: Some("Rune".into()),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 480,
+            },
+            bounds_space: "window",
+        }];
+        let response = crate::accessibility::wayland_windows_response(7, windows);
         assert!(response.ok);
         assert_eq!(response.discovery, Some("partial"));
         assert!(response
@@ -1787,6 +1811,16 @@ mod tests {
         assert_eq!(windows[0].native_id, None);
         assert_eq!(windows[0].bindings, vec!["provider-frame"]);
         assert_eq!(windows[0].bounds_space, Some("window"));
+    }
+
+    #[test]
+    fn frame_extents_expand_client_bounds_to_outer_frame() {
+        assert_eq!(
+            outer_frame(10, 20, 100, 80, &[3, 4, 25, 5]),
+            Some((7, -5, 107, 110))
+        );
+        assert_eq!(outer_frame(10, 20, 100, 80, &[]), None);
+        assert_eq!(outer_frame(10, 20, 100, 80, &[1, 2]), None);
     }
 
 }

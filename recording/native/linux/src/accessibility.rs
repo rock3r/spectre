@@ -346,7 +346,7 @@ fn session_windows(request: SessionRequest, state: &mut SessionState) -> Respons
         }
     }
     if is_wayland_session() {
-        return wayland_windows(request.id, pid);
+        return wayland_windows(request.id, pid, request.allow_accessibility_enable);
     }
     if state.x11.is_none() {
         let display = std::env::var("DISPLAY").ok();
@@ -376,11 +376,11 @@ fn session_windows(request: SessionRequest, state: &mut SessionState) -> Respons
                         index,
                         native_id: Some(window.xid.to_string()),
                         title: window.title,
-                        outer_frame: Some(Rect {
-                            x: window.x,
-                            y: window.y,
-                            width: window.width as i32,
-                            height: window.height as i32,
+                        outer_frame: window.outer.map(|(x, y, width, height)| Rect {
+                            x,
+                            y,
+                            width: width as i32,
+                            height: height as i32,
                         }),
                         content_frame: Some(Rect {
                             x: window.x,
@@ -410,26 +410,92 @@ fn session_windows(request: SessionRequest, state: &mut SessionState) -> Respons
     }
 }
 
-fn wayland_windows(id: u64, pid: u32) -> Response {
-    let snapshot_request = Request {
-        target: Target::ProcessId { value: pid },
-        maximum_depth: 64,
-        maximum_node_count: 10_000,
-        timeout_ms: 2_000,
-        allow_accessibility_enable: false,
-    };
-    match capture_inner(&snapshot_request) {
-        Ok(snapshot) => wayland_windows_response(id, snapshot),
+fn wayland_windows(id: u64, pid: u32, allow_accessibility_enable: bool) -> Response {
+    match discover_wayland_windows(pid, allow_accessibility_enable) {
+        Ok(windows) => wayland_windows_response(id, windows),
         Err((code, message, _partial)) => {
             session_error(id, code, &format!("could not discover AT-SPI windows: {message}"))
         }
     }
 }
 
-pub(crate) fn wayland_windows_response(id: u64, snapshot: Snapshot) -> Response {
-    let windows =
-        snapshot
-            .windows
+/// Frame-only Wayland discovery: reads each top-level AP-SPI frame without traversing descendants.
+fn discover_wayland_windows(
+    pid: u32,
+    allow_accessibility_enable: bool,
+) -> std::result::Result<Vec<Window>, CaptureError> {
+    let request = Request {
+        target: Target::ProcessId { value: pid },
+        maximum_depth: 1,
+        maximum_node_count: 1,
+        timeout_ms: 2_000,
+        allow_accessibility_enable,
+    };
+    let deadline = request_deadline(&request)?;
+    let session = Connection::new_session().map_err(|e| timed_err(deadline, e))?;
+    let status = fresh_status_proxy(&session, deadline)?;
+    let enabled: bool = get_property(&status, "org.a11y.Status", "IsEnabled")
+        .map_err(|e| timed_err(deadline, e))?;
+    if !enabled && !allow_accessibility_enable {
+        return Err((
+            "accessibility-disabled",
+            "the session accessibility service is disabled".into(),
+            None,
+        ));
+    }
+    let changed = !enabled;
+    if changed {
+        let enable_deadline = deadline.checked_sub(STATUS_RESTORE_BUDGET).unwrap_or(deadline);
+        return with_prepared_status_restoration(
+            || fresh_status_proxy(&session, enable_deadline),
+            |status| {
+                set_property(&status, "org.a11y.Status", "IsEnabled", true)
+                    .map_err(|error| timed_err(enable_deadline, error))
+            },
+            || discover_windows_with_status(&request, deadline, &session, changed),
+            || restore_status(&session),
+        );
+    }
+    discover_windows_with_status(&request, deadline, &session, changed)
+}
+
+fn discover_windows_with_status(
+    request: &Request,
+    deadline: Instant,
+    session: &Connection,
+    changed: bool,
+) -> std::result::Result<Vec<Window>, CaptureError> {
+    let status = fresh_status_proxy(session, deadline)?;
+    let (address,): (String,) = status
+        .method_call("org.a11y.Bus", "GetAddress", ())
+        .map_err(|e| timed_err(deadline, e))?;
+    check_deadline(deadline, None)?;
+    let bus = Arc::new(SyncConnection::new_address(&address).map_err(|e| timed_err(deadline, e))?);
+    let window_addresses = find_windows(&bus, request, deadline, changed)?;
+    let bounds_space = if is_wayland_session() { "window" } else { "screen" };
+    let mut windows = Vec::new();
+    for (index, address) in window_addresses.into_iter().enumerate() {
+        check_deadline(deadline, None)?;
+        let root = read_node(&bus, &address, deadline).map_err(|error| timed_err(deadline, error))?;
+        let bounds = root.bounds.ok_or_else(|| {
+            err(
+                "no-accessibility-tree",
+                "the target window did not provide required AT-SPI Component extents",
+            )
+        })?;
+        windows.push(Window {
+            key: format!("w{index}"),
+            title: root.name,
+            bounds,
+            bounds_space,
+        });
+    }
+    Ok(windows)
+}
+
+pub(crate) fn wayland_windows_response(id: u64, windows: Vec<Window>) -> Response {
+    let mapped =
+        windows
             .into_iter()
             .enumerate()
             .map(|(index, window)| SessionWindow {
@@ -453,7 +519,7 @@ pub(crate) fn wayland_windows_response(id: u64, snapshot: Snapshot) -> Response 
         ok: true,
         snapshot: None,
         pin: None,
-        windows: Some(windows),
+        windows: Some(mapped),
         discovery: Some("partial"),
         notes: Some(vec![
             "discovery is partial: Wayland exposes no compositor window list to ordinary \
@@ -617,12 +683,12 @@ fn request_deadline(request: &Request) -> std::result::Result<Instant, CaptureEr
         })
 }
 
-fn with_prepared_status_restoration<P>(
+fn with_prepared_status_restoration<P, T>(
     prepare: impl FnOnce() -> std::result::Result<P, CaptureError>,
     enable: impl FnOnce(P) -> std::result::Result<(), CaptureError>,
-    work: impl FnOnce() -> std::result::Result<Snapshot, CaptureError>,
+    work: impl FnOnce() -> std::result::Result<T, CaptureError>,
     restore: impl FnOnce() -> std::result::Result<(), String>,
-) -> std::result::Result<Snapshot, CaptureError> {
+) -> std::result::Result<T, CaptureError> {
     let prepared = prepare()?;
     with_status_restoration(|| enable(prepared), work, restore)
 }
@@ -636,11 +702,11 @@ fn restore_status(session: &Connection) -> std::result::Result<(), String> {
     restore_result(set_restored, restored.map_err(|error| error.to_string()))
 }
 
-fn with_status_restoration(
+fn with_status_restoration<T>(
     enable: impl FnOnce() -> std::result::Result<(), CaptureError>,
-    work: impl FnOnce() -> std::result::Result<Snapshot, CaptureError>,
+    work: impl FnOnce() -> std::result::Result<T, CaptureError>,
     restore: impl FnOnce() -> std::result::Result<(), String>,
-) -> std::result::Result<Snapshot, CaptureError> {
+) -> std::result::Result<T, CaptureError> {
     let result = enable().and_then(|()| work());
     if let Err(restore_error) = restore() {
         let outcome = match &result {
@@ -2795,7 +2861,7 @@ mod tests {
 
         let enabled = Cell::new(false);
         let restore_calls = Cell::new(0);
-        let result = with_status_restoration(
+        let result: std::result::Result<Snapshot, CaptureError> = with_status_restoration(
             || {
                 enabled.set(true);
                 Err(("timeout", "enable reply was lost".into(), None))
@@ -2852,7 +2918,7 @@ mod tests {
         use std::cell::Cell;
         let enable_calls = Cell::new(0);
         let restore_calls = Cell::new(0);
-        let result = with_prepared_status_restoration(
+        let result: std::result::Result<Snapshot, CaptureError> = with_prepared_status_restoration(
             || Err::<(), _>(("timeout", "initial status read timed out".into(), None)),
             |()| {
                 enable_calls.set(enable_calls.get() + 1);
@@ -2873,7 +2939,7 @@ mod tests {
     fn attempted_enable_with_lost_reply_is_restored() {
         use std::cell::Cell;
         let restore_calls = Cell::new(0);
-        let result = with_prepared_status_restoration(
+        let result: std::result::Result<Snapshot, CaptureError> = with_prepared_status_restoration(
             || Ok(()),
             |()| Err(("timeout", "enable reply was lost".into(), None)),
             || panic!("capture must not run"),

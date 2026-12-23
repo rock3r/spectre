@@ -144,23 +144,99 @@ internal class AppSessionAutomator(
             return WindowChoice.Failed("accessibility snapshot has no windows")
         }
         val selector = windowSelector ?: AppWindowSelector.Index(request.windowIndex)
-        val matches =
+        if (selector is AppWindowSelector.Title) {
+            return chooseByTitle(windows, selector.title)
+        }
+        return chooseNativeWindow(windows, selector)
+    }
+
+    private fun chooseNativeWindow(
+        windows: List<AccessibilityWindow>,
+        selector: AppWindowSelector,
+    ): WindowChoice {
+        val native =
+            try {
+                backend.windows(pinnedProcess)
+            } catch (exception: IOException) {
+                return WindowChoice.Failed(
+                    "could not resolve native window selector ${describe(selector)}: " +
+                        (exception.message ?: "helper failed")
+                )
+            }
+        val nativeMatches =
             when (selector) {
-                is AppWindowSelector.Index -> listOfNotNull(windows.getOrNull(selector.index))
-                is AppWindowSelector.Title -> windows.filter { it.title == selector.title }
-                is AppWindowSelector.NativeId -> windows.filter { it.key == selector.id }
+                is AppWindowSelector.Index ->
+                    listOfNotNull(native.windows.getOrNull(selector.index))
+                is AppWindowSelector.NativeId ->
+                    native.windows.filter { it.nativeId == selector.id }
+                is AppWindowSelector.Title -> error("handled above")
+            }
+        if (nativeMatches.size != 1) {
+            val reason =
+                if (nativeMatches.isEmpty()) {
+                    "window selector ${describe(selector)} did not match any native window"
+                } else {
+                    "window selector ${describe(selector)} matched ${nativeMatches.size} native windows"
+                }
+            return WindowChoice.Failed("$reason; candidates: ${nativeCandidates(native.windows)}")
+        }
+        return correlateProviderWindow(windows, nativeMatches.single(), selector)
+    }
+
+    private fun correlateProviderWindow(
+        windows: List<AccessibilityWindow>,
+        chosen: AppWindowSummary,
+        selector: AppWindowSelector,
+    ): WindowChoice {
+        val titleCandidates =
+            if (chosen.title == null) emptyList() else windows.filter { it.title == chosen.title }
+        val matches =
+            if (titleCandidates.size == 1) {
+                titleCandidates
+            } else {
+                windows.filter { window ->
+                    val outer = chosen.outerFrame
+                    val content = chosen.contentFrame
+                    (outer != null && window.bounds.matches(outer)) ||
+                        (content != null && window.bounds.matches(content))
+                }
             }
         if (matches.size != 1) {
             val reason =
                 if (matches.isEmpty()) {
-                    "window selector ${describe(selector)} did not match any window"
+                    "native window ${describe(selector)} could not be correlated with an " +
+                        "accessibility window"
                 } else {
-                    "window selector ${describe(selector)} matched ${matches.size} windows"
+                    "native window ${describe(selector)} matched ${matches.size} accessibility " +
+                        "windows"
                 }
             return WindowChoice.Failed("$reason; candidates: ${candidates(windows)}")
         }
         return WindowChoice.Selected(matches.single())
     }
+
+    private fun chooseByTitle(windows: List<AccessibilityWindow>, title: String): WindowChoice {
+        val matches = windows.filter { it.title == title }
+        if (matches.size != 1) {
+            val reason =
+                if (matches.isEmpty()) {
+                    "window selector title \"$title\" did not match any window"
+                } else {
+                    "window selector title \"$title\" matched ${matches.size} windows"
+                }
+            return WindowChoice.Failed("$reason; candidates: ${candidates(windows)}")
+        }
+        return WindowChoice.Selected(matches.single())
+    }
+
+    private fun AccessibilityRect.matches(rect: AccessibilityRect): Boolean =
+        x == rect.x && y == rect.y && width == rect.width && height == rect.height
+
+    private fun nativeCandidates(windows: List<AppWindowSummary>): String =
+        windows.joinToString(prefix = "[", postfix = "]") { window ->
+            "${window.index} ${window.nativeId ?: "(no native id)"} " +
+                "${window.title ?: "(untitled)"}"
+        }
 
     private fun filterSnapshot(
         snapshot: AccessibilitySnapshot,
