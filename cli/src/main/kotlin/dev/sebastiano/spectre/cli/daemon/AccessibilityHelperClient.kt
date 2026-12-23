@@ -14,6 +14,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -114,6 +115,7 @@ public enum class AccessibilityErrorCode {
     @SerialName("permission-missing") PermissionMissing,
     @SerialName("accessibility-disabled") AccessibilityDisabled,
     @SerialName("target-not-found") TargetNotFound,
+    @SerialName("target-exited") TargetExited,
     @SerialName("no-accessibility-tree") NoAccessibilityTree,
     @SerialName("limit-reached") LimitReached,
     @SerialName("timeout") Timeout,
@@ -171,53 +173,63 @@ internal class AccessibilityHelperClient(
     private val command: (Path) -> List<String> = { listOf(it.toString()) },
     private val runner: AccessibilityHelperRunner = AccessibilityHelperRunner(::runHelper),
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
-
     fun snapshot(
         request: AccessibilitySnapshotRequest,
         helperExecutable: Path = this.helperExecutable(),
     ): AccessibilitySnapshotResponse {
-        val input = json.encodeToString(AccessibilitySnapshotRequest.serializer(), request)
+        val input =
+            accessibilityJson.encodeToString(AccessibilitySnapshotRequest.serializer(), request)
         val output =
             runner.run(command(helperExecutable) + ACCESSIBILITY_COMMAND, input, request.timeoutMs)
-        val envelope = json.parseToJsonElement(output).jsonObject
-        val ok =
-            (envelope["ok"] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull
-        val snapshotElement = envelope["snapshot"]?.takeUnless { it is JsonNull }
-        val errorElement = envelope["error"]?.takeUnless { it is JsonNull }
-        require(ok != null && ok == (snapshotElement != null) && ok != (errorElement != null)) {
-            "Helper response must contain exactly one coherent success or error payload"
-        }
-        return if (ok) {
-            val snapshot =
-                validateSnapshot(
-                    json
-                        .decodeFromJsonElement<SnapshotDto>(requireNotNull(snapshotElement))
-                        .toSnapshot()
-                )
-            AccessibilitySnapshotResponse.Success(snapshot)
-        } else {
-            val dto = json.decodeFromJsonElement<ErrorDto>(requireNotNull(errorElement))
-            val code = knownErrorCode(dto.code)
-            val partial = dto.partialSnapshot?.let { validateSnapshot(it.toSnapshot()) }
-            require(
-                when (code) {
-                    AccessibilityErrorCode.LimitReached -> partial != null
-                    AccessibilityErrorCode.Timeout -> true
-                    else -> partial == null
-                }
-            ) {
-                "${dto.code} response has invalid partialSnapshot presence"
+        return decodeAccessibilityHelperResponse(
+            accessibilityJson.parseToJsonElement(output).jsonObject
+        )
+    }
+}
+
+private val accessibilityJson = Json { ignoreUnknownKeys = true }
+
+/**
+ * Decodes and validates one helper response envelope, ignoring extra fields such as session ids.
+ */
+internal fun decodeAccessibilityHelperResponse(
+    envelope: JsonObject
+): AccessibilitySnapshotResponse {
+    val ok = (envelope["ok"] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull
+    val snapshotElement = envelope["snapshot"]?.takeUnless { it is JsonNull }
+    val errorElement = envelope["error"]?.takeUnless { it is JsonNull }
+    require(ok != null && ok == (snapshotElement != null) && ok != (errorElement != null)) {
+        "Helper response must contain exactly one coherent success or error payload"
+    }
+    return if (ok) {
+        val snapshot =
+            validateSnapshot(
+                accessibilityJson
+                    .decodeFromJsonElement<SnapshotDto>(requireNotNull(snapshotElement))
+                    .toSnapshot()
+            )
+        AccessibilitySnapshotResponse.Success(snapshot)
+    } else {
+        val dto = accessibilityJson.decodeFromJsonElement<ErrorDto>(requireNotNull(errorElement))
+        val code = knownErrorCode(dto.code)
+        val partial = dto.partialSnapshot?.let { validateSnapshot(it.toSnapshot()) }
+        require(
+            when (code) {
+                AccessibilityErrorCode.LimitReached -> partial != null
+                AccessibilityErrorCode.Timeout -> true
+                else -> partial == null
             }
-            val error =
-                AccessibilityError(
-                    code,
-                    dto.message,
-                    partial,
-                    rawCode = dto.code.takeIf { code == AccessibilityErrorCode.Unknown },
-                )
-            AccessibilitySnapshotResponse.Failure(error)
+        ) {
+            "${dto.code} response has invalid partialSnapshot presence"
         }
+        val error =
+            AccessibilityError(
+                code,
+                dto.message,
+                partial,
+                rawCode = dto.code.takeIf { code == AccessibilityErrorCode.Unknown },
+            )
+        AccessibilitySnapshotResponse.Failure(error)
     }
 }
 
@@ -247,6 +259,7 @@ private fun knownErrorCode(raw: String): AccessibilityErrorCode =
         "permission-missing" -> AccessibilityErrorCode.PermissionMissing
         "accessibility-disabled" -> AccessibilityErrorCode.AccessibilityDisabled
         "target-not-found" -> AccessibilityErrorCode.TargetNotFound
+        "target-exited" -> AccessibilityErrorCode.TargetExited
         "no-accessibility-tree" -> AccessibilityErrorCode.NoAccessibilityTree
         "limit-reached" -> AccessibilityErrorCode.LimitReached
         "timeout" -> AccessibilityErrorCode.Timeout

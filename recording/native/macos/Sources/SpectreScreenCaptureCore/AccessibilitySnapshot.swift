@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 
 private let attributes: [String] = [
@@ -547,6 +548,219 @@ public enum AccessibilitySnapshotCommand {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(value) else { return }
         output.write(data); output.write(Data("\n".utf8))
+    }
+}
+
+private struct AccessibilitySessionError: Error, CustomStringConvertible {
+    let code: String
+    let description: String
+    init(_ code: String, _ description: String) { self.code = code; self.description = description }
+}
+
+private final class AccessibilityProcessPin {
+    let pid: pid_t
+    let startIdentity: String
+    private let queue: Int32
+
+    init(pid: pid_t) throws {
+        guard pid > 0 else {
+            throw AccessibilitySessionError("invalid-request", "pin pid must be positive")
+        }
+        let queue = kqueue()
+        guard queue >= 0 else {
+            throw AccessibilitySessionError("target-not-found",
+                "failed to create kqueue for process \(pid)")
+        }
+        var change = kevent()
+        change.ident = UInt(pid)
+        change.filter = Int16(EVFILT_PROC)
+        change.flags = UInt16(EV_ADD | EV_ENABLE)
+        change.fflags = UInt32(NOTE_EXIT)
+        change.data = 0
+        change.udata = nil
+        if kevent(queue, &change, 1, nil, 0, nil) < 0 {
+            Darwin.close(queue)
+            throw AccessibilitySessionError("target-not-found",
+                "failed to register NOTE_EXIT for process \(pid)")
+        }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard got == size, info.pbi_pid == UInt32(pid) else {
+            Darwin.close(queue)
+            throw AccessibilitySessionError("target-not-found", "process \(pid) was not found")
+        }
+        self.pid = pid
+        self.queue = queue
+        self.startIdentity = "\(info.pbi_start_tvsec):\(info.pbi_start_tvusec)"
+    }
+
+    func isAlive() -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard got == size, info.pbi_pid == UInt32(pid),
+              "\(info.pbi_start_tvsec):\(info.pbi_start_tvusec)" == startIdentity else {
+            return false
+        }
+        var events = [kevent](repeating: kevent(), count: 1)
+        var timeout = timespec(tv_sec: 0, tv_nsec: 0)
+        let count = kevent(queue, nil, 0, &events, 1, &timeout)
+        return count == 0
+    }
+
+    func close() {
+        Darwin.close(queue)
+    }
+}
+
+private final class AccessibilityLineReader {
+    private let handle: FileHandle
+    private var buffer = Data()
+
+    init(_ handle: FileHandle) { self.handle = handle }
+
+    func nextLine() -> String? {
+        while true {
+            if let newline = buffer.firstIndex(of: 0x0A) {
+                let lineData = buffer.subdata(in: buffer.startIndex..<newline)
+                buffer.removeSubrange(buffer.startIndex...newline)
+                return String(decoding: lineData, as: UTF8.self)
+            }
+            let chunk = (try? handle.read(upToCount: 4096)) ?? Data()
+            if chunk.isEmpty {
+                if buffer.isEmpty { return nil }
+                let line = String(decoding: buffer, as: UTF8.self)
+                buffer = Data()
+                return line
+            }
+            buffer.append(chunk)
+        }
+    }
+}
+
+public enum AccessibilitySessionCommand {
+    public static func run(stdin: FileHandle = .standardInput, stdout: FileHandle = .standardOutput,
+                           stderr: FileHandle = .standardError,
+                           trusted: () -> Bool = { AXIsProcessTrusted() }) -> Int32 {
+        let reader = AccessibilityLineReader(stdin)
+        var pinned: AccessibilityProcessPin?
+        while let line = reader.nextLine() {
+            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            let response = handle(line: line, pinned: &pinned, trusted: trusted)
+            if let data = try? JSONSerialization.data(withJSONObject: response,
+                                                       options: [.sortedKeys]) {
+                stdout.write(data)
+                stdout.write(Data("\n".utf8))
+            }
+            _ = stderr
+        }
+        pinned?.close()
+        return 0
+    }
+
+    private static func handle(line: String, pinned: inout AccessibilityProcessPin?,
+                               trusted: () -> Bool) -> [String: Any] {
+        guard let data = line.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data),
+              let object = raw as? [String: Any] else {
+            return sessionError(id: 0, code: "invalid-request", message: "invalid session request")
+        }
+        let id = (object["id"] as? NSNumber)?.int64Value ?? 0
+        guard let op = object["op"] as? String else {
+            return sessionError(id: id, code: "invalid-request", message: "op is required")
+        }
+        switch op {
+        case "pin": return pin(id: id, object: object, pinned: &pinned)
+        case "snapshot": return snapshot(id: id, object: object, pinned: pinned, trusted: trusted)
+        default:
+            return sessionError(id: id, code: "invalid-request", message: "unknown op \(op)")
+        }
+    }
+
+    private static func pin(id: Int64, object: [String: Any],
+                            pinned: inout AccessibilityProcessPin?) -> [String: Any] {
+        guard let raw = (object["pid"] as? NSNumber)?.int64Value,
+              raw > 0, raw <= Int64(Int32.max) else {
+            return sessionError(id: id, code: "invalid-request",
+                                message: "pin pid must be a positive OS PID")
+        }
+        do {
+            let next = try AccessibilityProcessPin(pid: pid_t(raw))
+            pinned?.close()
+            pinned = next
+            return ["id": id, "ok": true,
+                    "pin": ["pid": raw, "startIdentity": next.startIdentity]]
+        } catch let error as AccessibilitySessionError {
+            return sessionError(id: id, code: error.code, message: error.description)
+        } catch {
+            return sessionError(id: id, code: "target-not-found",
+                                message: "process \(raw) could not be pinned: \(error)")
+        }
+    }
+
+    private static func snapshot(id: Int64, object: [String: Any],
+                                 pinned: AccessibilityProcessPin?, trusted: () -> Bool) -> [String: Any] {
+        guard let pin = pinned else {
+            return sessionError(id: id, code: "target-exited",
+                                message: "process must be pinned before reading the tree")
+        }
+        guard pin.isAlive() else {
+            return sessionError(id: id, code: "target-exited",
+                                message: "pinned process \(pin.pid) exited or its pid was reused")
+        }
+        guard trusted() else {
+            return sessionError(id: id, code: "permission-missing",
+                message: "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) (\(accessibilityDeepLink)), enable the signed helper, then retry. Spectre did not request permission.")
+        }
+        guard let maximumDepth = (object["maximumDepth"] as? NSNumber)?.intValue, maximumDepth > 0,
+              let maximumNodeCount = (object["maximumNodeCount"] as? NSNumber)?.intValue,
+              maximumNodeCount > 0,
+              let timeoutMs = (object["timeoutMs"] as? NSNumber)?.intValue, timeoutMs > 0 else {
+            return sessionError(id: id, code: "invalid-request",
+                                message: "maximumDepth, maximumNodeCount and timeoutMs must be positive")
+        }
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
+        do {
+            let tree = try AXAccessibilityTree(target: .processID(pin.pid),
+                maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: deadline)
+            let snapshot = try AccessibilitySnapshotBuilder.capture(tree: tree,
+                maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: deadline)
+            guard let encoded = try? JSONEncoder().encode(snapshot),
+                  let snapshotObject = try? JSONSerialization.jsonObject(with: encoded) else {
+                return sessionError(id: id, code: "unknown", message: "snapshot could not be encoded")
+            }
+            return ["id": id, "ok": true, "snapshot": snapshotObject]
+        } catch let error as AccessibilityCaptureError {
+            switch error {
+            case let .targetNotFound(message):
+                return sessionError(id: id, code: "target-not-found", message: message)
+            case let .noAccessibilityTree(message):
+                return sessionError(id: id, code: "no-accessibility-tree", message: message)
+            case let .limitReached(partial, message):
+                return sessionError(id: id, code: "limit-reached", message: message,
+                                    partial: Self.encode(partial))
+            case let .timeout(partial):
+                return sessionError(id: id, code: "timeout",
+                                    message: "accessibility snapshot timed out",
+                                    partial: partial.flatMap { Self.encode($0) })
+            }
+        } catch {
+            return sessionError(id: id, code: "unknown",
+                                message: "accessibility snapshot failed: \(error)")
+        }
+    }
+
+    private static func encode(_ snapshot: AccessibilitySnapshot) -> Any? {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    private static func sessionError(id: Int64, code: String, message: String,
+                                     partial: Any? = nil) -> [String: Any] {
+        var error: [String: Any] = ["code": code, "message": message]
+        error["partialSnapshot"] = partial ?? NSNull()
+        return ["id": id, "ok": false, "error": error]
     }
 }
 private struct SuccessEnvelope: Encodable { let ok = true; let snapshot: AccessibilitySnapshot }

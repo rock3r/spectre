@@ -12,7 +12,7 @@ import kotlinx.serialization.cbor.Cbor
 /** Shared client/daemon wire protocol metadata for Spectre's agent-facing entrypoints. */
 @OptIn(ExperimentalSerializationApi::class)
 public object DaemonProtocol {
-    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 18)
+    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 19)
 
     public val cbor: Cbor = Cbor {
         ignoreUnknownKeys = true
@@ -59,10 +59,14 @@ public object DaemonProtocol {
 
     private fun minimumDaemonVersionBeforeAccessibility(
         request: DaemonRequest
-    ): DaemonProtocolVersion =
-        when (request) {
+    ): DaemonProtocolVersion {
+        recordingOrCaptureVersion(request)?.let {
+            return it
+        }
+        return when (request) {
             is DaemonRequest.Hello,
             is DaemonRequest.AccessibilityTree -> versionFor(MINIMUM_PROTOCOL_MINOR)
+            is DaemonRequest.Open -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
             is DaemonRequest.Attach,
             is DaemonRequest.Detach,
             DaemonRequest.ListSessions,
@@ -86,6 +90,16 @@ public object DaemonProtocol {
             is DaemonRequest.FindByContentDescription,
             is DaemonRequest.FindByRole -> versionFor(SELECTOR_PARITY_INTRODUCED_MINOR)
             is DaemonRequest.ListJvmProcesses -> versionFor(LIST_JVM_PROCESSES_INTRODUCED_MINOR)
+            is DaemonRequest.StartRecording,
+            is DaemonRequest.StopRecording,
+            is DaemonRequest.RecordingStatus,
+            is DaemonRequest.Capture,
+            is DaemonRequest.Screenshot -> error("handled by recordingOrCaptureVersion")
+        }
+    }
+
+    private fun recordingOrCaptureVersion(request: DaemonRequest): DaemonProtocolVersion? =
+        when (request) {
             is DaemonRequest.StartRecording -> startRecordingVersion(request)
             is DaemonRequest.StopRecording,
             is DaemonRequest.RecordingStatus -> versionFor(RECORDING_SESSION_INTRODUCED_MINOR)
@@ -99,6 +113,7 @@ public object DaemonProtocol {
                         SCREEN_PIXEL_STILLS_INTRODUCED_MINOR,
                     )
                 )
+            else -> null
         }
 
     /**
@@ -198,6 +213,8 @@ public object DaemonProtocol {
     private const val ACCESSIBILITY_INTRODUCED_MINOR: Int = 17
     /** Explicit permission to temporarily enable a disabled platform accessibility service. */
     private const val ACCESSIBILITY_ENABLE_INTRODUCED_MINOR: Int = 18
+    /** App sessions over the OS accessibility tree (#683). */
+    private const val APP_SESSIONS_INTRODUCED_MINOR: Int = 19
 }
 
 @Serializable public data class DaemonProtocolVersion(public val major: Int, public val minor: Int)
@@ -245,6 +262,18 @@ public sealed interface DaemonRequest {
     @Serializable
     @SerialName("attach")
     public data class Attach(public val targetPid: Long) : DaemonRequest
+
+    /**
+     * Open an app session on a process without attaching a JVM agent (#683).
+     *
+     * [window] is an optional window selector resolved from the provider's window list: a bare
+     * integer (or `index:<n>`) selects by zero-based index, `title:<text>` or a bare string selects
+     * by exact title, and `id:<value>` selects by provider window key until native window bindings
+     * land.
+     */
+    @Serializable
+    @SerialName("open")
+    public data class Open(public val pid: Long, public val window: String? = null) : DaemonRequest
 
     @Serializable
     @SerialName("detach")
@@ -505,6 +534,13 @@ public sealed interface DaemonResponse {
     ) : DaemonResponse
 
     @Serializable
+    @SerialName("opened")
+    public data class Opened(
+        public val sessionId: String,
+        public val targetPid: Long,
+    ) : DaemonResponse
+
+    @Serializable
     @SerialName("detached")
     public data class Detached(
         public val sessionId: String,
@@ -687,4 +723,6 @@ public enum class DaemonErrorCode {
     ReloadFailed,
     /** Wait exceeded its deadline (#199 / #211). */
     Timeout,
+    /** The session kind does not offer the requested operation (#683). */
+    UnsupportedForSession,
 }

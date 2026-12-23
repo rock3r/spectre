@@ -42,6 +42,9 @@ fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("accessibility-snapshot") {
         return accessibility::serve();
     }
+    if env::args().nth(1).as_deref() == Some("accessibility-session") {
+        return accessibility::serve_session();
+    }
     if env::args().any(|a| a == "--session") {
         return session::serve();
     }

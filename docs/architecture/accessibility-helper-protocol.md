@@ -244,3 +244,42 @@ A cloud run through the real packaged AT-SPI helper and public MCP read the Acce
 AccessKit path only. A seated GTK/Wayland run and the Java ATK bridge remain under test; no claim
 for either path should be inferred from the cloud result. On GNOME Wayland, any bounds that are
 available remain window-relative as described above.
+
+## App-session helper (`accessibility-session`)
+
+App sessions pin one process for their lifetime. The daemon invokes
+`<helper executable> accessibility-session` and keeps the helper alive, exchanging one JSON object
+per line on standard input and output. Each request carries a numeric `id`; each response repeats
+it. Extra fields are ignored.
+
+Pin the process once:
+
+```json
+{"id":1,"op":"pin","pid":4123}
+```
+
+```json
+{"id":1,"ok":true,"pin":{"pid":4123,"startIdentity":"start-1234"}}
+```
+
+`startIdentity` is the platform process-start identity: Windows keeps a process handle and the
+process creation time, Linux reads `/proc/<pid>/stat` start ticks in the helper's PID namespace,
+and macOS registers `kqueue` `NOTE_EXIT` before reading `PROC_PIDTBSDINFO` start time. A failed
+registration or a missing process returns a structured error, and a pin is required before any
+snapshot.
+
+Snapshots reuse the `accessibility-snapshot` limits but have no `target` (the session is the pinned
+process), and carry the same `id`:
+
+```json
+{"id":2,"op":"snapshot","maximumDepth":64,"maximumNodeCount":10000,"timeoutMs":750,"allowAccessibilityEnable":false}
+```
+
+```json
+{"id":2,"ok":true,"snapshot":{"schemaVersion":2,"source":"os-accessibility","capturedAt":"...","windows":[],"nodes":[],"notes":[]}}
+```
+
+Before every snapshot the helper re-checks the pin and returns `target-exited` if the process
+exited or its identity changed (PID reuse). Structured snapshot errors reuse the codes above. A
+snapshot that is still running at its deadline is reported as `timeout`; closing standard input
+stops the helper and drops the pin. The helper never owns or kills the target process.

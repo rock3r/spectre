@@ -89,6 +89,29 @@ public object SpectreMcpServer {
             }
         }
         server.addTool(
+            name = "open",
+            description =
+                "Open an app session on a process without attaching a JVM agent. Returns the " +
+                    "session id; use accessibility_tree with that session_id to read the tree. " +
+                    "Optional window selects by index, title, or id.",
+            inputSchema =
+                schema(
+                    "pid" to "integer",
+                    "window" to "string",
+                    required = listOf("pid"),
+                ),
+        ) { call ->
+            val pid = call.requiredLong("pid")
+            require(pid > 0) { "MCP tool argument 'pid' must be positive" }
+            val window = call.optionalString("window")
+            require(window == null || window.isNotBlank()) {
+                "MCP tool argument 'window' must not be blank"
+            }
+            request(DaemonRequest.Open(pid = pid, window = window)).asResult {
+                it is DaemonResponse.Opened
+            }
+        }
+        server.addTool(
             name = "detach",
             description =
                 "Detach a Spectre daemon session by session_id and return leftover capture cleanup " +

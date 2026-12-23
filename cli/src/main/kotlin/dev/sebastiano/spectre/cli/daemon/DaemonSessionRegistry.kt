@@ -12,6 +12,8 @@ import dev.sebastiano.spectre.cli.hotreload.ReloadAwareKeyGuard
 import dev.sebastiano.spectre.cli.hotreload.ReloadSettleErrorCategory
 import dev.sebastiano.spectre.cli.hotreload.mapReloadSettleOutcome
 import dev.sebastiano.spectre.cli.jdkPreflightError
+import dev.sebastiano.spectre.core.app.AppSessionErrorCode
+import dev.sebastiano.spectre.core.app.AppSessionException
 import dev.sebastiano.spectre.recording.RecordingResult
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -26,6 +28,7 @@ internal constructor(
         defaultHotReloadCapability(targetPid)
     },
     accessibilityHelperClient: AccessibilityHelperClient = AccessibilityHelperClient(),
+    appSessionBackendFactory: () -> AppSessionBackend = { HelperSessionAppSessionBackend() },
     // Last so trailing-lambda call sites keep meaning attachAutomator.
     private val attachAutomator: (Long) -> DaemonSessionAutomator = { targetPid ->
         installEmbeddedAgentRuntimeIfNeeded()
@@ -34,19 +37,19 @@ internal constructor(
     },
 ) : AutoCloseable {
     private val startupConfiguration: Map<String, String?> = daemonConfiguration()
-    private val sessionsByPid: MutableMap<Long, DaemonSession> = linkedMapOf()
+    private val sessionsById: MutableMap<String, DaemonSession> = linkedMapOf()
     private val accessibilityHandler = AccessibilityDaemonHandler(accessibilityHelperClient)
     /**
-     * PIDs whose agent teardown is still running after the session left [sessionsByPid]. Same-PID
-     * re-attach waits on these latches so it does not race an in-flight agent Detach (#413).
+     * Session ids whose teardown is still running after the session left [sessionsById]. Same-PID
+     * re-attach waits on this latch so it does not race an in-flight agent Detach (#413).
      */
-    private val detachingByPid: MutableMap<Long, CountDownLatch> = linkedMapOf()
+    private val detachingBySessionId: MutableMap<String, CountDownLatch> = linkedMapOf()
 
     public val isShutdown: Boolean
         get() = shutdown
 
     public val hasSessions: Boolean
-        @Synchronized get() = sessionsByPid.isNotEmpty()
+        @Synchronized get() = sessionsById.isNotEmpty()
 
     private var shutdown: Boolean = false
     private val shutdownLock = Any()
@@ -56,12 +59,19 @@ internal constructor(
             accessibilityHandler,
             acquire = { sessionId ->
                 synchronized(this) {
-                    acquireAttachedAccessibilitySession(shutdown, sessionsByPid, sessionId)
+                    acquireAttachedAccessibilitySession(shutdown, sessionsById, sessionId)
                 }
             },
             liveSessionIds = {
-                synchronized(this) { sessionsByPid.values.map { it.sessionId }.toSet() }
+                synchronized(this) { sessionsById.values.map { it.sessionId }.toSet() }
             },
+        )
+    private val appSessions =
+        AppSessionOperations(
+            lock = this,
+            sessionsById = sessionsById,
+            isShutdown = { shutdown },
+            backendFactory = appSessionBackendFactory,
         )
 
     /**
@@ -76,12 +86,19 @@ internal constructor(
             is DaemonRequest.WaitForVisualIdle,
             is DaemonRequest.WaitForReloadSettled -> handleWaitOutsideLock(request)
             is DaemonRequest.Attach -> attach(request.targetPid)
-            is DaemonRequest.AccessibilityTree -> attachedAccessibility.handle(request)
+            is DaemonRequest.Open -> appSessions.open(request)
+            is DaemonRequest.AccessibilityTree ->
+                appSessions.accessibilityTree(request) ?: attachedAccessibility.handle(request)
             is DaemonRequest.Capture ->
-                if (request.source == DaemonCaptureSource.Accessibility) {
-                    attachedAccessibility.capture(request)
-                } else {
-                    handleSynchronized(request)
+                when {
+                    appSessions.isAppSession(request.sessionId) ->
+                        invoke(request.sessionId) { automator ->
+                            automator.capture(request.windowIndex)
+                            error("app sessions do not support capture")
+                        }
+                    request.source == DaemonCaptureSource.Accessibility ->
+                        attachedAccessibility.capture(request)
+                    else -> handleSynchronized(request)
                 }
             is DaemonRequest.Detach -> handleDetachOutsideLock(request.sessionId)
             // close() tears down outside the monitor; must not run under @Synchronized.
@@ -123,12 +140,14 @@ internal constructor(
                             emptyList()
                         },
                 )
-            is DaemonRequest.AccessibilityTree -> error("accessibility tree must use handle()")
+            is DaemonRequest.AccessibilityTree ->
+                error("accessibility tree must use handleAccessibilityTree() outside the monitor")
             is DaemonRequest.Attach -> error("attach must use attach() outside the monitor")
+            is DaemonRequest.Open -> error("open must use handleOpen() outside the monitor")
             is DaemonRequest.Detach -> error("detach must use handleDetachOutsideLock")
             DaemonRequest.ListSessions ->
                 DaemonResponse.Sessions(
-                    sessions = sessionsByPid.values.map { it.summary }.sortedBy { it.targetPid }
+                    sessions = sessionsById.values.map { it.summary }.sortedBy { it.targetPid }
                 )
             is DaemonRequest.ListJvmProcesses ->
                 listJvmProcesses(jvmProcessDiscovery, request.requesterPid)
@@ -161,22 +180,7 @@ internal constructor(
         }
 
     private fun handleWaitOutsideLock(request: DaemonRequest): DaemonResponse {
-        val sessionId =
-            when (request) {
-                is DaemonRequest.WaitForNode -> request.sessionId
-                is DaemonRequest.WaitUntilGone -> request.sessionId
-                is DaemonRequest.WaitForVisualIdle -> request.sessionId
-                is DaemonRequest.WaitForReloadSettled -> request.sessionId
-                else -> error("not a wait request")
-            }
-        val waitTimeoutMs =
-            when (request) {
-                is DaemonRequest.WaitForNode -> request.timeoutMs
-                is DaemonRequest.WaitUntilGone -> request.timeoutMs
-                is DaemonRequest.WaitForVisualIdle -> request.timeoutMs
-                is DaemonRequest.WaitForReloadSettled -> request.timeoutMs
-                else -> error("not a wait request")
-            }
+        val (sessionId, waitTimeoutMs) = waitRequestFields(request)
         // Pin the session and bump activeWaits under the monitor so detach/close will wait
         // for in-flight waits before closing the automator.
         val session =
@@ -187,15 +191,15 @@ internal constructor(
                         message = "daemon is shutting down",
                     )
                 }
-                val found =
-                    sessionsByPid.values.firstOrNull { it.sessionId == sessionId }
-                        ?: return sessionNotFound(sessionId)
+                val found = sessionsById[sessionId] ?: return sessionNotFound(sessionId)
                 found.noteWaitStarted(waitTimeoutMs)
                 found.activeWaits.incrementAndGet()
                 found
             }
         return try {
             runWaitRequest(session, request, hotReloadSessionFactory)
+        } catch (exception: AppSessionException) {
+            appSessionError(exception)
         } catch (exception: IOException) {
             DaemonResponse.Error(
                 code = DaemonErrorCode.OperationFailed,
@@ -247,7 +251,7 @@ internal constructor(
                     writeCapture(
                         request,
                         automator,
-                        sessionsByPid.values.map { it.sessionId }.toSet(),
+                        sessionsById.values.map { it.sessionId }.toSet(),
                         accessibilityHandler,
                     )
                 }
@@ -265,7 +269,7 @@ internal constructor(
             is DaemonRequest.StopRecording ->
                 invoke(request.sessionId) { automator ->
                     val result =
-                        automator.stopRecording(sessionsByPid.values.map { it.sessionId }.toSet())
+                        automator.stopRecording(sessionsById.values.map { it.sessionId }.toSet())
                     DaemonResponse.RecordingStopped(request.sessionId, result.output.toString())
                         .also { it.diagnostics = result.toDiagnostics() }
                 }
@@ -293,7 +297,7 @@ internal constructor(
         val waited =
             awaitCountDownLatch(
                 timeoutMs = ATTACH_WAIT_DETACH_TIMEOUT_MS,
-                latch = { synchronized(this) { detachingByPid[targetPid] } },
+                latch = { synchronized(this) { detachingBySessionId["pid-$targetPid"] } },
             )
         if (!waited) return stillDetachingError(targetPid)
         return synchronized(this) {
@@ -303,7 +307,7 @@ internal constructor(
                     message = "daemon shutdown is already in progress",
                 )
             }
-            sessionsByPid[targetPid]?.let { session ->
+            sessionsById["pid-$targetPid"]?.let { session ->
                 return@synchronized DaemonResponse.Attached(
                     sessionId = session.summary.sessionId,
                     targetPid = session.summary.targetPid,
@@ -311,7 +315,7 @@ internal constructor(
                 )
             }
             // Another detach may have started after we waited; re-check under the monitor.
-            if (detachingByPid.containsKey(targetPid)) {
+            if (detachingBySessionId.containsKey("pid-$targetPid")) {
                 return@synchronized stillDetachingError(targetPid)
             }
             openAttachedSession(targetPid)
@@ -351,7 +355,7 @@ internal constructor(
                 hotReloadSession = hotReload,
                 keyGuard = keyGuard,
             )
-        sessionsByPid[targetPid] = session
+        sessionsById[session.sessionId] = session
         return DaemonResponse.Attached(
             sessionId = session.summary.sessionId,
             targetPid = session.summary.targetPid,
@@ -364,12 +368,11 @@ internal constructor(
      * stay operable, then tear down outside the lock so concurrent waits fail closed without
      * freezing attach/ps for other clients.
      *
-     * Order: drop from table → register detaching gate → finalize recording → close automator →
-     * drain waits → clear gate. Preferred agent ordering is still stop recording → finish waits →
-     * detach; concurrent ops during detach fail closed.
+     * Attached order: drop from table → register detaching gate → finalize recording → close
+     * automator → drain waits → clear gate. App sessions cancel their helper first so an in-flight
+     * native read fails closed instead of blocking detach on its full deadline.
      */
     private fun handleDetachOutsideLock(sessionId: String): DaemonResponse {
-        val targetPid: Long
         val session: DaemonSession
         val remainingLive: Set<String>
         val gate = CountDownLatch(1)
@@ -380,17 +383,22 @@ internal constructor(
                     message = "daemon is shutting down",
                 )
             }
-            val removed =
-                sessionsByPid.entries.firstOrNull { (_, candidate) ->
-                    candidate.sessionId == sessionId
-                } ?: return sessionNotFound(sessionId)
-            targetPid = removed.key
-            remainingLive = sessionsByPid.values.map { it.sessionId }.toSet() - sessionId
-            session = checkNotNull(sessionsByPid.remove(targetPid))
-            detachingByPid[targetPid] = gate
+            val removed = sessionsById.remove(sessionId) ?: return sessionNotFound(sessionId)
+            session = removed
+            remainingLive = sessionsById.values.map { it.sessionId }.toSet()
+            detachingBySessionId[sessionId] = gate
         }
         val hotReload = session.retire()
         try {
+            if (session.automator is AppSessionAutomator) {
+                // Cancel the helper first; a stuck native call is killed and reported unknown by
+                // the in-flight request instead of holding detach for its deadline.
+                session.automator.close()
+                session.awaitIdleAccessibility(APP_DETACH_ACCESSIBILITY_DRAIN_MS)
+                hotReload?.close()
+                session.awaitIdleWaitsWithin(APP_DETACH_WAIT_DRAIN_MS)
+                return CaptureSessionReport.forDetach(sessionId, finalizedRecordingPath = null)
+            }
             session.awaitIdleAccessibility()
             // Finalize while other sessions remain known live (#185); then close so in-flight waits
             // observe a closed automator and fail closed instead of hanging on the full wait
@@ -413,7 +421,9 @@ internal constructor(
         } finally {
             RequestDiagnostics.forget(sessionId)
             synchronized(this) {
-                if (detachingByPid[targetPid] === gate) detachingByPid.remove(targetPid)
+                if (detachingBySessionId[sessionId] === gate) {
+                    detachingBySessionId.remove(sessionId)
+                }
             }
             gate.countDown()
         }
@@ -549,11 +559,11 @@ internal constructor(
         sessionId: String,
         operation: (DaemonSession, DaemonSessionAutomator) -> DaemonResponse,
     ): DaemonResponse {
-        val session =
-            sessionsByPid.values.firstOrNull { it.sessionId == sessionId }
-                ?: return sessionNotFound(sessionId)
+        val session = sessionsById[sessionId] ?: return sessionNotFound(sessionId)
         return try {
             operation(session, session.automator)
+        } catch (exception: AppSessionException) {
+            appSessionError(exception)
         } catch (exception: IOException) {
             DaemonResponse.Error(
                 code = DaemonErrorCode.OperationFailed,
@@ -566,33 +576,40 @@ internal constructor(
         synchronized(shutdownLock) {
             if (shutdownRecordingOutcomes != null) return
             RequestDiagnostics.clear()
-            val snapshot: List<Pair<Long, DaemonSession>>
-            val ownedGates: List<Pair<Long, CountDownLatch>>
+            val snapshot: List<Pair<String, DaemonSession>>
+            val ownedGates: List<Pair<String, CountDownLatch>>
             val waitGates: List<CountDownLatch>
             synchronized(this) {
                 shutdown = true
-                snapshot = sessionsByPid.entries.map { it.key to it.value }
-                sessionsByPid.clear()
-                val owned = mutableListOf<Pair<Long, CountDownLatch>>()
-                for ((pid, _) in snapshot) {
+                snapshot = sessionsById.entries.map { it.key to it.value }
+                sessionsById.clear()
+                val owned = mutableListOf<Pair<String, CountDownLatch>>()
+                for ((sessionId, _) in snapshot) {
                     // Do not overwrite a gate owned by an in-flight per-session detach.
-                    if (!detachingByPid.containsKey(pid)) {
+                    if (!detachingBySessionId.containsKey(sessionId)) {
                         val gate = CountDownLatch(1)
-                        detachingByPid[pid] = gate
-                        owned += pid to gate
+                        detachingBySessionId[sessionId] = gate
+                        owned += sessionId to gate
                     }
                 }
                 ownedGates = owned
-                waitGates = detachingByPid.values.toList()
+                waitGates = detachingBySessionId.values.toList()
             }
-            val ownedPids = ownedGates.map { it.first }.toSet()
+            val ownedSessionIds = ownedGates.map { it.first }.toSet()
             val recordingOutcomes = mutableListOf<DaemonResponse.FinalizedRecording>()
             // Outside the monitor after clear so wait finally-blocks and sibling work can finish.
-            snapshot.forEach { (pid, session) ->
-                if (pid !in ownedPids) return@forEach
-                val ownedGate = ownedGates.first { it.first == pid }.second
+            snapshot.forEach { (sessionId, session) ->
+                if (sessionId !in ownedSessionIds) return@forEach
+                val ownedGate = ownedGates.first { it.first == sessionId }.second
                 val hotReload = session.retire()
                 try {
+                    if (session.automator is AppSessionAutomator) {
+                        session.automator.close()
+                        session.awaitIdleAccessibility(APP_DETACH_ACCESSIBILITY_DRAIN_MS)
+                        hotReload?.close()
+                        session.awaitIdleWaitsWithin(APP_DETACH_WAIT_DRAIN_MS)
+                        return@forEach
+                    }
                     session.awaitIdleAccessibility()
                     session.automator
                         .finalizeWithReport(session.sessionId, emptySet())
@@ -602,7 +619,9 @@ internal constructor(
                     session.awaitIdleWaits()
                 } finally {
                     synchronized(this) {
-                        if (detachingByPid[pid] === ownedGate) detachingByPid.remove(pid)
+                        if (detachingBySessionId[sessionId] === ownedGate) {
+                            detachingBySessionId.remove(sessionId)
+                        }
                     }
                     ownedGate.countDown()
                 }
@@ -625,6 +644,24 @@ internal const val WAIT_DRAIN_POLL_MS: Long = 10
 private const val ATTACH_WAIT_DETACH_TIMEOUT_MS: Long =
     WAIT_DRAIN_TIMEOUT_MS + WAIT_DRAIN_MARGIN_MS + 120_000
 internal const val NANOS_PER_MS: Long = 1_000_000
+/**
+ * Bounded drain for an app session whose helper was just cancelled; never holds detach on a stuck
+ * call.
+ */
+internal const val APP_DETACH_ACCESSIBILITY_DRAIN_MS: Long = 250
+/**
+ * Wait drains are already cancelled with the session; app detach does not wait for long budgets.
+ */
+internal const val APP_DETACH_WAIT_DRAIN_MS: Long = 250
+
+private fun waitRequestFields(request: DaemonRequest): Pair<String, Long> =
+    when (request) {
+        is DaemonRequest.WaitForNode -> request.sessionId to request.timeoutMs
+        is DaemonRequest.WaitUntilGone -> request.sessionId to request.timeoutMs
+        is DaemonRequest.WaitForVisualIdle -> request.sessionId to request.timeoutMs
+        is DaemonRequest.WaitForReloadSettled -> request.sessionId to request.timeoutMs
+        else -> error("not a wait request")
+    }
 
 private fun runWaitRequest(
     session: DaemonSession,
@@ -661,6 +698,12 @@ private fun runWaitRequest(
             DaemonResponse.Completed(request.sessionId)
         }
         is DaemonRequest.WaitForReloadSettled -> {
+            if (session.automator is AppSessionAutomator) {
+                throw AppSessionException(
+                    AppSessionErrorCode.UnsupportedForSession,
+                    "waitForReloadSettled is not offered for app sessions",
+                )
+            }
             val hotReload =
                 session.hotReloadSession ?: discoverHotReload(session, hotReloadSessionFactory)
             if (hotReload == null) {
@@ -745,6 +788,18 @@ private fun attachPreflightFailure(): DaemonResponse.Error? =
     jdkPreflightError()?.let { message ->
         DaemonResponse.Error(code = DaemonErrorCode.AttachFailed, message = message)
     }
+
+internal fun appSessionError(exception: AppSessionException): DaemonResponse.Error =
+    DaemonResponse.Error(
+        code =
+            when (exception.code) {
+                AppSessionErrorCode.UnsupportedForSession,
+                AppSessionErrorCode.UnsupportedForBinding -> DaemonErrorCode.UnsupportedForSession
+                else -> DaemonErrorCode.OperationFailed
+            },
+        message = exception.message ?: exception.code.wireName,
+        category = exception.code.wireName,
+    )
 
 internal fun sessionNotFound(sessionId: String): DaemonResponse.Error =
     DaemonResponse.Error(

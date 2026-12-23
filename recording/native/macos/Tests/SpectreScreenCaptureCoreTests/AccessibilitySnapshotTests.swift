@@ -158,6 +158,22 @@ final class AccessibilitySnapshotTests: XCTestCase {
         XCTAssertTrue(error["partialSnapshot"] is NSNull)
     }
 
+    func testSessionPinUnknownProcessFailsClosed() throws {
+        let input = Pipe()
+        input.fileHandleForWriting.write(Data("{\"id\":7,\"op\":\"pin\",\"pid\":2147483646}\n".utf8))
+        try input.fileHandleForWriting.close()
+        let output = Pipe()
+        let status = AccessibilitySessionCommand.run(stdin: input.fileHandleForReading,
+            stdout: output.fileHandleForWriting, stderr: .nullDevice)
+        try output.fileHandleForWriting.close()
+        XCTAssertEqual(status, 0)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: output.fileHandleForReading.readDataToEndOfFile()) as? [String: Any])
+        XCTAssertEqual(object["ok"] as? Bool, false)
+        let error = try XCTUnwrap(object["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "target-not-found")
+    }
+
     func testDecodedAccessKitFixtureRegression() throws {
         let tree = SyntheticAccessibilityTree(windowBounds: .init(x: 0, y: 0, width: 100, height: 100), roots: [
             .node(id: nil, title: nil, description: nil, label: nil, children: [

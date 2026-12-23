@@ -138,6 +138,10 @@ class DaemonHandshakeTest {
             DaemonProtocol.clientHandshakeVersion(DaemonRequest.StopRecording("session-1234")),
         )
         assertEquals(
+            DaemonProtocolVersion(major = 1, minor = 19),
+            DaemonProtocol.clientHandshakeVersion(DaemonRequest.Open(pid = 1234)),
+        )
+        assertEquals(
             DaemonProtocolVersion(major = 1, minor = 17),
             DaemonProtocol.clientHandshakeVersion(
                 DaemonRequest.AccessibilityTree(processId = 1234)

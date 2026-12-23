@@ -25,6 +25,7 @@
     <Compile Include="SampleClock.cs" />
     <Compile Include="StillsProtocol.cs" />
     <Compile Include="AccessibilitySnapshot.cs" />
+    <Compile Include="AccessibilitySession.cs" />
     <Compile Include="WindowsUiaTreeReader.cs" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260209005" />

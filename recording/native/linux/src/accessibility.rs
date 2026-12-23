@@ -10,7 +10,7 @@ use dbus::blocking::{Connection, Proxy, SyncConnection};
 use dbus::{Message, MessageType};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -121,11 +121,39 @@ struct Snapshot {
 
 #[derive(Debug, Serialize)]
 struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pin: Option<PinReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Error>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PinReply {
+    pid: u32,
+    start_identity: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionRequest {
+    id: u64,
+    op: String,
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
+    maximum_depth: Option<usize>,
+    #[serde(default)]
+    maximum_node_count: Option<usize>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    allow_accessibility_enable: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -153,6 +181,137 @@ pub fn serve() -> Result<()> {
     serde_json::to_writer(std::io::stdout().lock(), &response)?;
     std::io::stdout().write_all(b"\n")?;
     Ok(())
+}
+
+pub fn serve_session() -> Result<()> {
+    let stdin = std::io::stdin();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut stdout = std::io::stdout().lock();
+    let mut pinned: Option<(u32, u64)> = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = handle_session_line(line.trim_end(), &mut pinned);
+        serde_json::to_writer(&mut stdout, &response)?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+    }
+}
+
+fn handle_session_line(line: &str, pinned: &mut Option<(u32, u64)>) -> Response {
+    let request: SessionRequest = match serde_json::from_str(line) {
+        Ok(request) => request,
+        Err(error) => {
+            return session_error(0, "unknown", &format!("invalid session request: {error}"))
+        }
+    };
+    match request.op.as_str() {
+        "pin" => session_pin(request, pinned),
+        "snapshot" => session_snapshot(request, pinned),
+        other => session_error(
+            request.id,
+            "unknown",
+            &format!("unknown accessibility session op '{other}'"),
+        ),
+    }
+}
+
+fn session_pin(request: SessionRequest, pinned: &mut Option<(u32, u64)>) -> Response {
+    let pid = match request.pid {
+        Some(pid) if pid > 0 && pid <= i32::MAX as u32 => pid,
+        _ => {
+            return session_error(
+                request.id,
+                "invalid-request",
+                "pin requires a pid in the Linux PID range 1..=2147483647",
+            )
+        }
+    };
+    let start_ticks = match read_start_ticks(pid) {
+        Some(ticks) => ticks,
+        None => {
+            return session_error(
+                request.id,
+                "target-not-found",
+                &format!("process {pid} was not found in /proc"),
+            )
+        }
+    };
+    *pinned = Some((pid, start_ticks));
+    Response {
+        id: Some(request.id),
+        ok: true,
+        snapshot: None,
+        pin: Some(PinReply {
+            pid,
+            start_identity: start_ticks.to_string(),
+        }),
+        error: None,
+    }
+}
+
+fn session_snapshot(request: SessionRequest, pinned: &Option<(u32, u64)>) -> Response {
+    let (pid, expected_start) = match pinned {
+        Some(pinned) => *pinned,
+        None => {
+            return session_error(
+                request.id,
+                "target-exited",
+                "process must be pinned before reading the tree",
+            )
+        }
+    };
+    let live_start = match read_start_ticks(pid) {
+        Some(ticks) if ticks == expected_start => ticks,
+        _ => {
+            return session_error(
+                request.id,
+                "target-exited",
+                &format!("pinned process {pid} exited or its pid was reused"),
+            )
+        }
+    };
+    let _ = live_start;
+    let snapshot_request = Request {
+        target: Target::ProcessId { value: pid },
+        maximum_depth: request.maximum_depth.unwrap_or(0),
+        maximum_node_count: request.maximum_node_count.unwrap_or(0),
+        timeout_ms: request.timeout_ms.unwrap_or(0),
+        allow_accessibility_enable: request.allow_accessibility_enable,
+    };
+    if let Err(error) = validate(&snapshot_request) {
+        return session_error(request.id, "invalid-request", &format!("{error:#}"));
+    }
+    let mut response = capture(snapshot_request);
+    response.id = Some(request.id);
+    response
+}
+
+fn read_start_ticks(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let close = stat.rfind(')')?;
+    let rest = stat.get(close + 1..)?;
+    rest.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+fn session_error(id: u64, code: &'static str, message: &str) -> Response {
+    Response {
+        id: Some(id),
+        ok: false,
+        snapshot: None,
+        pin: None,
+        error: Some(Error {
+            code,
+            message: message.to_string(),
+            partial_snapshot: None,
+        }),
+    }
 }
 
 fn validate(r: &Request) -> Result<()> {
@@ -187,13 +346,17 @@ fn capture(request: Request) -> Response {
 fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> Response {
     match result {
         Ok(snapshot) => Response {
+            id: None,
             ok: true,
             snapshot: Some(snapshot),
+            pin: None,
             error: None,
         },
         Err((code, message, partial)) => Response {
+            id: None,
             ok: false,
             snapshot: None,
+            pin: None,
             error: Some(Error {
                 code,
                 message,
@@ -3459,4 +3622,66 @@ mod tests {
         );
         std::env::remove_var("XDG_SESSION_TYPE");
     }
+    #[test]
+    fn session_pin_reads_live_process_start_ticks() {
+        let pid = std::process::id();
+        assert!(read_start_ticks(pid).is_some());
+        assert!(read_start_ticks(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn session_snapshot_requires_a_pin_and_rejects_changed_start_ticks() {
+        let without_pin = session_snapshot(
+            SessionRequest {
+                id: 4,
+                op: "snapshot".into(),
+                pid: None,
+                maximum_depth: Some(2),
+                maximum_node_count: Some(10),
+                timeout_ms: Some(100),
+                allow_accessibility_enable: false,
+            },
+            &None,
+        );
+        assert_eq!(without_pin.error.unwrap().code, "target-exited");
+
+        let changed_pin = Some((std::process::id(), 0));
+        let changed = session_snapshot(
+            SessionRequest {
+                id: 5,
+                op: "snapshot".into(),
+                pid: None,
+                maximum_depth: Some(2),
+                maximum_node_count: Some(10),
+                timeout_ms: Some(100),
+                allow_accessibility_enable: false,
+            },
+            &changed_pin,
+        );
+        assert_eq!(changed.error.unwrap().code, "target-exited");
+    }
+
+    #[test]
+    fn session_pin_returns_start_identity_for_current_process() {
+        let pid = std::process::id();
+        let mut pinned = None;
+        let response = session_pin(
+            SessionRequest {
+                id: 1,
+                op: "pin".into(),
+                pid: Some(pid),
+                maximum_depth: None,
+                maximum_node_count: None,
+                timeout_ms: None,
+                allow_accessibility_enable: false,
+            },
+            &mut pinned,
+        );
+        assert!(response.ok);
+        let pin = response.pin.unwrap();
+        assert_eq!(pin.pid, pid);
+        assert!(!pin.start_identity.is_empty());
+        assert_eq!(pinned, Some((pid, pin.start_identity.parse().unwrap())));
+    }
+
 }

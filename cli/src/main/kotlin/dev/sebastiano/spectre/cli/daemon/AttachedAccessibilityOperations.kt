@@ -3,6 +3,7 @@ package dev.sebastiano.spectre.cli.daemon
 import dev.sebastiano.spectre.cli.hotreload.HotReloadCapability
 import dev.sebastiano.spectre.cli.hotreload.ReloadAwareKeyGuard
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 internal class AttachedAccessibilityOperations(
     private val handler: AccessibilityDaemonHandler,
@@ -149,6 +150,13 @@ internal data class DaemonSession(
             hotReloadSession
         }
 
+    fun awaitIdleWaitsWithin(timeoutMs: Long) {
+        val deadline = deadlineAfterMillis(timeoutMs)
+        while (activeWaits.get() > 0 && hasTimeRemaining(deadline)) {
+            Thread.sleep(WAIT_DRAIN_POLL_MS)
+        }
+    }
+
     fun awaitIdleWaits(timeoutMs: Long = WAIT_DRAIN_TIMEOUT_MS) {
         val trackedRemainingMs =
             ((waitDeadlineNs.get() - System.nanoTime()) / NANOS_PER_MS).coerceAtLeast(0)
@@ -169,10 +177,17 @@ internal data class DaemonSession(
         }
     }
 
-    fun awaitIdleAccessibility() {
+    fun awaitIdleAccessibility(timeoutMs: Long? = null) {
         accessibilityLock.lock()
         try {
-            while (activeAccessibility.get() > 0) accessibilityIdle.awaitUninterruptibly()
+            if (timeoutMs == null) {
+                while (activeAccessibility.get() > 0) accessibilityIdle.awaitUninterruptibly()
+            } else {
+                var remainingNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+                while (activeAccessibility.get() > 0 && remainingNanos > 0) {
+                    remainingNanos = accessibilityIdle.awaitNanos(remainingNanos)
+                }
+            }
         } finally {
             accessibilityLock.unlock()
         }
@@ -181,7 +196,7 @@ internal data class DaemonSession(
 
 internal fun acquireAttachedAccessibilitySession(
     shutdown: Boolean,
-    sessionsByPid: Map<Long, DaemonSession>,
+    sessionsById: Map<String, DaemonSession>,
     sessionId: String,
 ): AttachedAccessibilityOperations.Acquisition {
     if (shutdown) {
@@ -190,7 +205,7 @@ internal fun acquireAttachedAccessibilitySession(
         )
     }
     val session =
-        sessionsByPid.values.firstOrNull { it.sessionId == sessionId }
+        sessionsById[sessionId]
             ?: return AttachedAccessibilityOperations.Acquisition.Failure(
                 sessionNotFound(sessionId)
             )

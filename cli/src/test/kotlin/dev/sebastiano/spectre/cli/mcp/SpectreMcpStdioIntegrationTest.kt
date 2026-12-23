@@ -119,6 +119,7 @@ class SpectreMcpStdioIntegrationTest {
                         "focus_window",
                         "list_processes",
                         "long_click",
+                        "open",
                         "press_key",
                         "record_start",
                         "record_stop",
