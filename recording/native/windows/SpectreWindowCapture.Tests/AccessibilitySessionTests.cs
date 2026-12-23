@@ -58,6 +58,20 @@ public sealed class AccessibilitySessionTests
         Assert.Equal("target-not-found", json.RootElement.GetProperty("error").GetProperty("code").GetString());
     }
 
+    [Fact]
+    public void WindowsWithoutPinFailsClosed()
+    {
+        var reader = new SessionFakeReader([Window(Node("root"))]);
+        var input = new StringReader("{\"id\":3,\"op\":\"windows\"}\n");
+        var output = new StringWriter();
+
+        AccessibilitySessionProtocol.Run(reader, input, output);
+
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.False(json.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal("target-exited", json.RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
     private static AccessibilityElementData Node(string id, params AccessibilityElementData[] children) =>
         new(id, "Button", "button", id, null, true, false, true, false, false, false,
             new AccessibilityRectangle(0, 0, 10, 10), children);
