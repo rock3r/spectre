@@ -181,8 +181,9 @@ final class AccessibilitySnapshotTests: XCTestCase {
         let primary = AccessibilityBounds(x: 100, y: 20, width: 400, height: 200)
         XCTAssertEqual(MacScreenMapping.screen(for: primary, screens: screens,
                                                primaryHeight: 1080), 0)
-        // A window above the primary screen (CG y=-1500..-1300) maps to AppKit y=2380..2580.
-        let above = AccessibilityBounds(x: 100, y: -1500, width: 400, height: 200)
+        // A window on the secondary screen above the primary (CG y=-500..-300) maps to
+        // AppKit y=1380..1580, inside the secondary screen's 1080..2160 range.
+        let above = AccessibilityBounds(x: 100, y: -500, width: 400, height: 200)
         XCTAssertEqual(MacScreenMapping.screen(for: above, screens: screens,
                                                primaryHeight: 1080), 1)
     }
