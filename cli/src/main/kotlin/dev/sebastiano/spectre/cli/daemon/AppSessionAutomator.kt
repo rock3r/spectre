@@ -100,18 +100,43 @@ internal class AppSessionAutomator(
         if (closed.get()) return detachedError()
         return when (response) {
             is AccessibilitySnapshotResponse.Success -> selectWindow(response.snapshot, request)
-            is AccessibilitySnapshotResponse.Failure ->
-                DaemonResponse.AccessibilityErrorResult(response.error)
+            is AccessibilitySnapshotResponse.Failure -> {
+                val error = response.error
+                val filtered =
+                    error.partialSnapshot?.let { partial ->
+                        when (val choice = chooseWindow(partial, request)) {
+                            is WindowChoice.Selected -> filterSnapshot(partial, choice.window)
+                            is WindowChoice.Failed -> null
+                        }
+                    }
+                DaemonResponse.AccessibilityErrorResult(error.copy(partialSnapshot = filtered))
+            }
         }
+    }
+
+    private sealed interface WindowChoice {
+        data class Selected(val window: AccessibilityWindow) : WindowChoice
+
+        data class Failed(val message: String) : WindowChoice
     }
 
     private fun selectWindow(
         snapshot: AccessibilitySnapshot,
         request: DaemonRequest.AccessibilityTree,
-    ): DaemonResponse {
+    ): DaemonResponse =
+        when (val choice = chooseWindow(snapshot, request)) {
+            is WindowChoice.Failed -> windowFailure(choice.message)
+            is WindowChoice.Selected ->
+                DaemonResponse.AccessibilitySnapshotResult(filterSnapshot(snapshot, choice.window))
+        }
+
+    private fun chooseWindow(
+        snapshot: AccessibilitySnapshot,
+        request: DaemonRequest.AccessibilityTree,
+    ): WindowChoice {
         val windows = snapshot.windows
         if (windows.isEmpty()) {
-            return windowFailure("accessibility snapshot has no windows")
+            return WindowChoice.Failed("accessibility snapshot has no windows")
         }
         val selector = windowSelector ?: AppWindowSelector.Index(request.windowIndex)
         val matches =
@@ -127,16 +152,20 @@ internal class AppSessionAutomator(
                 } else {
                     "window selector ${describe(selector)} matched ${matches.size} windows"
                 }
-            return windowFailure("$reason; candidates: ${candidates(windows)}")
+            return WindowChoice.Failed("$reason; candidates: ${candidates(windows)}")
         }
-        val selected = matches.single()
+        return WindowChoice.Selected(matches.single())
+    }
+
+    private fun filterSnapshot(
+        snapshot: AccessibilitySnapshot,
+        selected: AccessibilityWindow,
+    ): AccessibilitySnapshot {
         val nodes =
             snapshot.nodes.filter { node ->
                 node.key == selected.key || node.key.startsWith("${selected.key}/")
             }
-        return DaemonResponse.AccessibilitySnapshotResult(
-            snapshot.copy(windows = listOf(selected), nodes = nodes)
-        )
+        return snapshot.copy(windows = listOf(selected), nodes = nodes)
     }
 
     private fun windowFailure(message: String): DaemonResponse =

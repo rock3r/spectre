@@ -221,6 +221,111 @@ class DaemonAppSessionTest {
     }
 
     @Test
+    fun `partial error snapshots are restricted to the selected window`() {
+        val partial =
+            snapshot(
+                windows =
+                    listOf(
+                        AccessibilityWindow(
+                            "w0",
+                            "First",
+                            AccessibilityRect(0, 0, 10, 10),
+                            BoundsSpace.Screen,
+                        ),
+                        AccessibilityWindow(
+                            "w1",
+                            "Second",
+                            AccessibilityRect(0, 0, 20, 20),
+                            BoundsSpace.Screen,
+                        ),
+                    ),
+                nodes =
+                    listOf(
+                        node("w0/root", null),
+                        node("w1/root", null),
+                        node("w1/child", "w1/root"),
+                    ),
+            )
+        val fixture =
+            fixture(
+                backend =
+                    FakeAppSessionBackend(
+                        snapshotAction = { _, _, _, _, _ ->
+                            AccessibilitySnapshotResponse.Failure(
+                                AccessibilityError(
+                                    AccessibilityErrorCode.LimitReached,
+                                    "limit reached",
+                                    partialSnapshot = partial,
+                                )
+                            )
+                        }
+                    )
+            )
+        val opened =
+            assertIs<DaemonResponse.Opened>(
+                fixture.registry.handle(DaemonRequest.Open(pid = 44, window = "title:Second"))
+            )
+
+        val failure =
+            assertIs<DaemonResponse.AccessibilityErrorResult>(
+                fixture.registry.handle(
+                    DaemonRequest.AccessibilityTree(sessionId = opened.sessionId)
+                )
+            )
+
+        assertEquals(AccessibilityErrorCode.LimitReached, failure.error.code)
+        val filtered = failure.error.partialSnapshot
+        assertEquals(listOf("w1"), filtered?.windows?.map { it.key })
+        assertEquals(listOf("w1/root", "w1/child"), filtered?.nodes?.map { it.key })
+    }
+
+    @Test
+    fun `partial error omits partial data when the selected window is absent`() {
+        val partial =
+            snapshot(
+                windows =
+                    listOf(
+                        AccessibilityWindow(
+                            "w0",
+                            "First",
+                            AccessibilityRect(0, 0, 10, 10),
+                            BoundsSpace.Screen,
+                        )
+                    ),
+                nodes = listOf(node("w0/root", null)),
+            )
+        val fixture =
+            fixture(
+                backend =
+                    FakeAppSessionBackend(
+                        snapshotAction = { _, _, _, _, _ ->
+                            AccessibilitySnapshotResponse.Failure(
+                                AccessibilityError(
+                                    AccessibilityErrorCode.LimitReached,
+                                    "limit reached",
+                                    partialSnapshot = partial,
+                                )
+                            )
+                        }
+                    )
+            )
+        val opened =
+            assertIs<DaemonResponse.Opened>(
+                fixture.registry.handle(DaemonRequest.Open(pid = 44, window = "title:Second"))
+            )
+
+        val failure =
+            assertIs<DaemonResponse.AccessibilityErrorResult>(
+                fixture.registry.handle(
+                    DaemonRequest.AccessibilityTree(sessionId = opened.sessionId)
+                )
+            )
+
+        assertEquals(AccessibilityErrorCode.LimitReached, failure.error.code)
+        assertEquals(null, failure.error.partialSnapshot)
+    }
+
+    @Test
     fun `pinned pid reuse fails closed through the app session tree`() {
         val fixture =
             fixture(

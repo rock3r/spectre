@@ -603,9 +603,9 @@ private final class AccessibilityProcessPin {
               "\(info.pbi_start_tvsec):\(info.pbi_start_tvusec)" == startIdentity else {
             return false
         }
-        var events = [kevent](repeating: kevent(), count: 1)
+        var event = kevent()
         var timeout = timespec(tv_sec: 0, tv_nsec: 0)
-        let count = kevent(queue, nil, 0, &events, 1, &timeout)
+        let count = kevent(queue, nil, 0, &event, 1, &timeout)
         return count == 0
     }
 
@@ -627,14 +627,25 @@ private final class AccessibilityLineReader {
                 buffer.removeSubrange(buffer.startIndex...newline)
                 return String(decoding: lineData, as: UTF8.self)
             }
-            let chunk = (try? handle.read(upToCount: 4096)) ?? Data()
-            if chunk.isEmpty {
+            // POSIX read returns as soon as bytes are available. FileHandle.read(upToCount:)
+            // waits for the full count (or EOF) on a pipe, which stalls a short request line
+            // while the daemon keeps stdin open for the session.
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            let count = bytes.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return Darwin.read(handle.fileDescriptor, base, raw.count)
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if count == 0 {
                 if buffer.isEmpty { return nil }
                 let line = String(decoding: buffer, as: UTF8.self)
                 buffer = Data()
                 return line
             }
-            buffer.append(chunk)
+            buffer.append(contentsOf: bytes[0..<count])
         }
     }
 }
