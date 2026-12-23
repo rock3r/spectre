@@ -23,6 +23,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeFalse
@@ -100,10 +101,19 @@ class OffViewportPointerValidationTest {
     fun `the same node is actionable once scrolled into view`() = runBlocking {
         with(fixture.automator) {
             val list = waitForTestTag(LIST_TAG)
+            // Slow RDP render at 200% scaling can need ~8 s to paint the final row. Drive the
+            // scroll in bounded steps with a 20 s reveal budget; a stalled or misdirected scroll
+            // still times out and fails, and the origin-click check below stays unchanged.
             val revealed =
-                eventually(description = "last row to scroll into the viewport") {
-                    scrollWheel(list, wheelClicks = 3)
-                    findOneByTestTag(LAST_ROW_TAG)?.takeUnless { it.boundsInWindow.isEmpty }
+                eventually(
+                    description = "last row to scroll into the viewport",
+                    timeout = 20.seconds,
+                    pollInterval = 100.milliseconds,
+                ) {
+                    val row =
+                        findOneByTestTag(LAST_ROW_TAG)?.takeUnless { it.boundsInWindow.isEmpty }
+                    if (row == null) scrollWheel(list, wheelClicks = 3)
+                    row
                 }
 
             moveTo(revealed)
