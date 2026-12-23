@@ -333,7 +333,8 @@ jobs:
           archive="cli/build/construo/distributions/windowsX64/spectre-windowsX64.zip"
           distribution="$RUNNER_TEMP/spectre-cli"
           rm -rf "$distribution"
-          unzip -q "$archive" -d "$distribution"
+          mkdir -p "$distribution"
+          powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$archive' -DestinationPath '$distribution' -Force"
           launcher="$(find "$distribution" -name spectre.exe -type f -print -quit)"
           test -n "$launcher"
           ./gradlew :cli:test \
