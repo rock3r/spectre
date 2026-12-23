@@ -238,22 +238,55 @@ pub enum X11WindowSelector {
         frame: Region,
         owner_pid: Option<u32>,
     },
+    Xid(u64),
 }
 
 /// Reads the window selector of an X11 window screenshot. Exactly one of `window_title` and
 /// `window_frame` must be set.
 pub fn x11_window_selector(command: &ScreenshotCommand) -> Result<X11WindowSelector> {
-    match (&command.window_title, command.window_frame) {
-        (Some(_), Some(_)) => {
-            bail!("X11 window screenshot: window_title and window_frame are mutually exclusive")
+    match (&command.window_title, command.window_frame, command.window_xid) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => {
+            bail!("X11 window screenshot: window_title, window_frame and window_xid are mutually exclusive")
         }
-        (Some(title), None) => Ok(X11WindowSelector::Title(title.clone())),
-        (None, Some(frame)) => Ok(X11WindowSelector::Frame {
+        (Some(title), None, None) => Ok(X11WindowSelector::Title(title.clone())),
+        (None, Some(frame), None) => Ok(X11WindowSelector::Frame {
             frame,
             owner_pid: command.window_owner_pid,
         }),
-        (None, None) => bail!("X11 window screenshot requires window_title or window_frame"),
+        (None, None, Some(xid)) if xid != 0 => Ok(X11WindowSelector::Xid(xid)),
+        (None, None, Some(_)) => bail!("X11 window screenshot requires a non-zero window_xid"),
+        (None, None, None) => {
+            bail!("X11 window screenshot requires window_title, window_frame or window_xid")
+        }
     }
+}
+
+/// Validates that an XID names a mapped, viewable client window before ximagesrc can hit BadMatch.
+pub fn resolve_xid_window(display_name: Option<&str>, xid: u64) -> Result<ResolvedX11Window> {
+    if xid == 0 {
+        bail!("X11 window_xid must be non-zero");
+    }
+    let api = X11Api::load().context("loading libX11.so.6 for window_xid lookup")?;
+    with_display(&api, display_name, "the requested window_xid", |display| unsafe {
+        let root = (api.default_root_window)(display) as u64;
+        if xid == root {
+            bail!("X11 window_xid must name a client window, not the root window");
+        }
+        let Some((width, height, map_state)) =
+            window_geometry(&api, display, xid as c_ulong)?
+        else {
+            bail!("X11 window {xid:#x} was not found");
+        };
+        if map_state != IS_VIEWABLE {
+            bail!(
+                "X11 window {xid:#x} is not viewable (iconified or withdrawn); ximagesrc cannot capture it"
+            );
+        }
+        if width == 0 || height == 0 {
+            bail!("X11 window {xid:#x} has zero geometry");
+        }
+        Ok(ResolvedX11Window { xid, width, height })
+    })
 }
 
 /// Rounding slack between the JVM's device-pixel frame and the X server geometry.
@@ -1661,7 +1694,7 @@ mod tests {
         );
         let err = x11_window_selector(&command).unwrap_err();
         assert!(
-            format!("{err:#}").contains("window_title or window_frame"),
+            format!("{err:#}").contains("window_title, window_frame or window_xid"),
             "unexpected error: {err:#}"
         );
     }
@@ -1821,6 +1854,44 @@ mod tests {
         );
         assert_eq!(outer_frame(10, 20, 100, 80, &[]), None);
         assert_eq!(outer_frame(10, 20, 100, 80, &[1, 2]), None);
+    }
+
+    #[test]
+    fn screenshot_selector_accepts_xid_and_rejects_mixed_selectors() {
+        let command = window_command(
+            r#"{"backend":"x11","target":"window","cursor_mode":"hidden",
+                "region":{"x":0,"y":0,"width":300,"height":200},
+                "window_xid":4660,"output":"/tmp/out.png"}"#,
+        );
+        assert_eq!(x11_window_selector(&command).unwrap(), X11WindowSelector::Xid(4660));
+        let mixed = window_command(
+            r#"{"backend":"x11","target":"window","cursor_mode":"hidden",
+                "region":{"x":0,"y":0,"width":300,"height":200},
+                "window_xid":4660,"window_title":"Both","output":"/tmp/out.png"}"#,
+        );
+        assert!(x11_window_selector(&mixed).unwrap_err().to_string().contains("mutually exclusive"));
+        let zero = window_command(
+            r#"{"backend":"x11","target":"window","cursor_mode":"hidden",
+                "region":{"x":0,"y":0,"width":300,"height":200},
+                "window_xid":0,"output":"/tmp/out.png"}"#,
+        );
+        assert!(x11_window_selector(&zero).unwrap_err().to_string().contains("non-zero"));
+    }
+
+    #[test]
+    fn resolve_xid_rejects_root_and_missing_windows() {
+        assert!(resolve_xid_window(None, 0).unwrap_err().to_string().contains("non-zero"));
+        let display = match std::env::var("DISPLAY") {
+            Ok(value) if !value.trim().is_empty() => value,
+            _ => return,
+        };
+        let err = resolve_xid_window(Some(&display), 0xdead_beef)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("not be found") || err.contains("not viewable"),
+            "unexpected error: {err}"
+        );
     }
 
 }

@@ -63,6 +63,10 @@ fn build_x11_screenshot_argv(command: &ScreenshotCommand, output: &PathBuf) -> R
                     crate::x11_window::find_window_by_frame(display_name, frame, owner_pid)
                         .context("resolving untitled X11 window by frame")?
                 }
+                X11WindowSelector::Xid(xid) => {
+                    crate::x11_window::resolve_xid_window(display_name, xid)
+                        .with_context(|| format!("resolving X11 window_xid {xid:#x}"))?
+                }
             };
             eprintln!(
                 "[helper] resolved X11 screenshot window xid=0x{:x} size={}x{}",
@@ -83,6 +87,7 @@ fn run_wayland_screenshot(command: &ScreenshotCommand, output: &PathBuf) -> Resu
         &command.source_types,
         command.window_frame.is_some()
             || command.window_title.is_some()
+            || command.window_xid.is_some()
             || command.window_owner_pid.is_some(),
     )?;
     let source_types = if command.source_types.is_empty() {

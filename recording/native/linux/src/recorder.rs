@@ -56,6 +56,7 @@ fn run_wayland(start: StartCommand, events: mpsc::Sender<Event>) -> Result<()> {
         &start.source_types,
         start.window_frame.is_some()
             || start.window_title.is_some()
+            || start.window_xid.is_some()
             || start.window_owner_pid.is_some(),
     )?;
     // 1. Portal handshake — first call within a session pops the user's "share your screen"

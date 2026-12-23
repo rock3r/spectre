@@ -37,6 +37,7 @@ internal sealed interface Command {
         @SerialName("window_title") val windowTitle: String? = null,
         @SerialName("window_owner_pid") val windowOwnerPid: Long? = null,
         @SerialName("window_frame") val windowFrame: Region? = null,
+        @SerialName("window_xid") val windowXid: Long? = null,
         @SerialName("cursor_mode") val cursorMode: CursorMode,
         @SerialName("frame_rate") val frameRate: Int,
         @SerialName("region") val region: Region,
@@ -55,6 +56,7 @@ internal sealed interface Command {
         @SerialName("window_title") val windowTitle: String? = null,
         /** Untitled-window selector: root coordinates, device pixels. X11 only. */
         @SerialName("window_frame") val windowFrame: Region? = null,
+        @SerialName("window_xid") val windowXid: Long? = null,
         @SerialName("window_owner_pid") val windowOwnerPid: Long? = null,
         /** Explicit requirement; null accepts an existing session stream's cursor semantics. */
         @EncodeDefault(EncodeDefault.Mode.NEVER)

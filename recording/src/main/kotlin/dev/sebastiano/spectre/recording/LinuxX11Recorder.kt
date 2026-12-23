@@ -54,11 +54,29 @@ internal constructor(
             .start(window.bounds, output, options)
     }
 
+    /** Records the X11 client window with native [xid], including one owned by another process. */
+    public fun startWindowByXid(
+        xid: Long,
+        output: Path,
+        options: RecordingOptions,
+    ): RecordingHandle {
+        require(xid != 0L) { "window xid must be non-zero" }
+        return delegate(
+                CaptureTarget.WINDOW,
+                windowTitle = null,
+                windowOwnerPid = null,
+                windowFrame = null,
+                windowXid = xid,
+            )
+            .start(Rectangle(0, 0, 1, 1), output, options)
+    }
+
     private fun delegate(
         target: CaptureTarget,
         windowTitle: String?,
         windowOwnerPid: Long? = null,
         windowFrame: Rectangle? = null,
+        windowXid: Long? = null,
     ): Recorder =
         WaylandPortalRecorder.createForInternalUse(
             helperExtractor = helperExtractor,
@@ -76,6 +94,7 @@ internal constructor(
                     windowTitle = windowTitle,
                     windowOwnerPid = windowOwnerPid,
                     windowFrame = windowFrame?.let { Region(it.x, it.y, it.width, it.height) },
+                    windowXid = windowXid,
                     cursorMode =
                         if (options.captureCursor) CursorMode.EMBEDDED else CursorMode.HIDDEN,
                     frameRate = options.frameRate,
