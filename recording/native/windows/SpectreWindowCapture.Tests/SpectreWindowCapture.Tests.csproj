@@ -26,6 +26,7 @@
     <Compile Include="../StillsProtocol.cs" Link="StillsProtocol.cs" />
     <Compile Include="../CompressedWindowRecorder.cs" Link="CompressedWindowRecorder.cs" />
     <Compile Include="../AccessibilitySnapshot.cs" Link="AccessibilitySnapshot.cs" />
+    <Compile Include="../AccessibilitySession.cs" Link="AccessibilitySession.cs" />
     <Compile Include="../WindowsUiaTreeReader.cs" Link="WindowsUiaTreeReader.cs" />
   </ItemGroup>
 </Project>

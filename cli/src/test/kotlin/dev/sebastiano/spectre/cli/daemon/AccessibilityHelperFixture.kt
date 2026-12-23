@@ -3,6 +3,13 @@ package dev.sebastiano.spectre.cli.daemon
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 
 /**
  * Cross-platform subprocess fixture: it uses the same JVM and needs no shell or POSIX permissions.
@@ -26,6 +33,10 @@ object AccessibilityHelperFixture {
                 Files.createFile(Path.of(args[1]).resolve("request-received"))
                 TimeUnit.SECONDS.sleep(30)
             }
+            "session",
+            "session-stuck",
+            "session-target-exited",
+            "session-pin-error" -> sessionLoop(args.first())
             "ready" -> {
                 val directory = Path.of(args[1])
                 Files.writeString(
@@ -37,6 +48,132 @@ object AccessibilityHelperFixture {
             }
             else -> error("Unknown fixture mode ${args.first()}")
         }
+    }
+
+    private fun sessionLoop(mode: String) {
+        val reader = System.`in`.bufferedReader()
+        val writer = System.out.bufferedWriter()
+        while (true) {
+            val line = reader.readLine() ?: return
+            val request = Json.parseToJsonElement(line).jsonObject
+            val id = request.getValue("id").jsonPrimitive.long
+            when (request.getValue("op").jsonPrimitive.content) {
+                "pin" ->
+                    writeLine(
+                        writer,
+                        if (mode == "session-pin-error") {
+                            sessionErrorResponse(id, "target-not-found", "process was not found")
+                        } else {
+                            sessionPinResponse(id, request)
+                        },
+                    )
+                "snapshot" -> writeLine(writer, sessionSnapshotResponse(id, mode))
+                else -> error("unexpected session op")
+            }
+        }
+    }
+
+    private fun sessionErrorResponse(id: Long, code: String, message: String): JsonObject =
+        buildJsonObject {
+            put("id", id)
+            put("ok", false)
+            put(
+                "error",
+                buildJsonObject {
+                    put("code", code)
+                    put("message", message)
+                },
+            )
+        }
+
+    private fun sessionPinResponse(id: Long, request: JsonObject): JsonObject {
+        val pid = request.getValue("pid").jsonPrimitive.long
+        return buildJsonObject {
+            put("id", id)
+            put("ok", true)
+            put(
+                "pin",
+                buildJsonObject {
+                    put("pid", pid)
+                    put("startIdentity", "start-$pid")
+                },
+            )
+        }
+    }
+
+    private fun sessionSnapshotResponse(id: Long, mode: String): JsonObject {
+        if (mode == "session-stuck") TimeUnit.SECONDS.sleep(30)
+        if (mode == "session-target-exited") {
+            return buildJsonObject {
+                put("id", id)
+                put("ok", false)
+                put(
+                    "error",
+                    buildJsonObject {
+                        put("code", "target-exited")
+                        put("message", "pinned process exited")
+                    },
+                )
+            }
+        }
+        return buildJsonObject {
+            put("id", id)
+            put("ok", true)
+            put("snapshot", sessionSnapshot())
+        }
+    }
+
+    private fun sessionSnapshot(): JsonObject {
+        val bounds = buildJsonObject {
+            put("x", 0)
+            put("y", 0)
+            put("width", 10)
+            put("height", 10)
+        }
+        return buildJsonObject {
+            put("schemaVersion", 2)
+            put("source", "os-accessibility")
+            put("capturedAt", "2026-11-25T12:34:56Z")
+            put(
+                "windows",
+                kotlinx.serialization.json.buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("key", "w0")
+                            put("title", "Fixture")
+                            put("bounds", bounds)
+                            put("boundsSpace", "screen")
+                        }
+                    )
+                },
+            )
+            put(
+                "nodes",
+                kotlinx.serialization.json.buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("key", "w0/root")
+                            put("parentKey", null)
+                            put("id", "root")
+                            put("platformRole", "AXWindow")
+                            put("role", "window")
+                            put("name", "Fixture")
+                            put("states", kotlinx.serialization.json.buildJsonArray {})
+                            put("value", null)
+                            put("bounds", bounds)
+                            put("onScreen", true)
+                        }
+                    )
+                },
+            )
+            put("notes", kotlinx.serialization.json.buildJsonArray {})
+        }
+    }
+
+    private fun writeLine(writer: java.io.BufferedWriter, payload: JsonObject) {
+        writer.write(payload.toString())
+        writer.newLine()
+        writer.flush()
     }
 
     private fun javaExecutable(): String =

@@ -532,6 +532,8 @@ kotlin {
 tasks.withType<JavaCompile>().configureEach { options.release.set(21) }
 
 dependencies {
+    // App-session target/outcome/error types shared with the library surface (#682/#683).
+    implementation(projects.core)
     implementation(projects.agent)
     implementation(projects.inputCoordinatorServer)
     implementation(projects.recording)

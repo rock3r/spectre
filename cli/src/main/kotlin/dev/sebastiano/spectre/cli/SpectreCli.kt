@@ -265,6 +265,7 @@ private class RootCommand(
         subcommands(
             GuideCommand(output),
             AttachCommand(request, output),
+            OpenCommand(request, output),
             DetachCommand(request, output),
             LaunchCommand(output, errorOutput),
             WindowsCommand(request, output),
@@ -1306,6 +1307,37 @@ private class DetachCommand(
     }
 }
 
+private class OpenCommand(
+    private val request: (DaemonRequest) -> DaemonResponse,
+    private val output: Appendable,
+) : CliktCommand(name = "open") {
+    private val pidOption: Long? by option("--pid").long()
+    private val window: String? by option("--window")
+    private val json: Boolean by option("--json").flag(default = false)
+
+    override fun run() {
+        val pid = pidOption ?: throw CliktError("--pid is required")
+        if (pid <= 0) throw CliktError("--pid must be positive")
+        window?.let { if (it.isBlank()) throw CliktError("--window must not be blank") }
+        val opened =
+            when (val response = request(DaemonRequest.Open(pid = pid, window = window))) {
+                is DaemonResponse.Opened -> response
+                is DaemonResponse.Error -> throw DaemonCommandException(response)
+                else -> error("Daemon returned an unexpected response to open")
+            }
+        if (json) {
+            output.append(
+                CLI_JSON.encodeToString(AttachJson(id = opened.sessionId, pid = opened.targetPid))
+            )
+        } else {
+            output.append(
+                humanSession(DaemonSessionSummary(opened.sessionId, opened.targetPid, null))
+            )
+        }
+        output.appendLine()
+    }
+}
+
 private class AttachCommand(
     private val request: (DaemonRequest) -> DaemonResponse,
     private val output: Appendable,
@@ -1754,5 +1786,6 @@ private fun exitCodeFor(code: DaemonErrorCode): Int =
         DaemonErrorCode.OperationFailed,
         DaemonErrorCode.HotReloadUnavailable,
         DaemonErrorCode.ReloadFailed,
-        DaemonErrorCode.Timeout -> EXIT_DAEMON_FAILURE
+        DaemonErrorCode.Timeout,
+        DaemonErrorCode.UnsupportedForSession -> EXIT_DAEMON_FAILURE
     }

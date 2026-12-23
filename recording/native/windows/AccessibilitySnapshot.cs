@@ -17,7 +17,7 @@ internal readonly record struct AccessibilityProtocolResult(int ExitCode, string
 
 internal static class AccessibilitySnapshotProtocol
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never };
+    internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never };
     public static int Run(IAccessibilityTreeReader reader) { var r = RunForTest(Console.In.ReadToEnd(), reader); Console.Out.Write(r.Output); if (r.Error.Length > 0) Console.Error.WriteLine(r.Error); return r.ExitCode; }
     internal static AccessibilityProtocolResult RunForTest(string input, IAccessibilityTreeReader reader)
     {
@@ -33,7 +33,7 @@ internal static class AccessibilitySnapshotProtocol
         catch (AccessibilityLimitException e) { return Fail(e.Code, e.Message, Snapshot(e.Partial)); }
         catch (AccessibilityTargetException e) { return Fail(e.Code, e.Message, null); }
     }
-    private static object Snapshot(IReadOnlyList<AccessibilityWindowData> windows)
+    internal static object Snapshot(IReadOnlyList<AccessibilityWindowData> windows)
     {
         var windowJson = new List<object>(); var nodes = new List<object>();
         for (var w = 0; w < windows.Count; w++)

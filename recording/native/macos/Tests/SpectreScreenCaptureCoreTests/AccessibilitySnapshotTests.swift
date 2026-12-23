@@ -1,3 +1,4 @@
+import Dispatch
 import XCTest
 @testable import SpectreScreenCaptureCore
 
@@ -156,6 +157,53 @@ final class AccessibilitySnapshotTests: XCTestCase {
         let error = try XCTUnwrap(response["error"] as? [String: Any])
         XCTAssertTrue(error.keys.contains("partialSnapshot"))
         XCTAssertTrue(error["partialSnapshot"] is NSNull)
+    }
+
+    func testSessionRespondsWhileInputWriterRemainsOpen() throws {
+        let input = Pipe()
+        let output = Pipe()
+        let finished = expectation(description: "session exits after stdin closes")
+        var status: Int32 = -1
+        DispatchQueue.global().async {
+            status = AccessibilitySessionCommand.run(stdin: input.fileHandleForReading,
+                stdout: output.fileHandleForWriting, stderr: .nullDevice)
+            finished.fulfill()
+        }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        input.fileHandleForWriting.write(Data("{\"id\":7,\"op\":\"pin\",\"pid\":\(pid)}\n".utf8))
+        // Keep the input writer open: the helper must answer the short line without waiting
+        // for 4096 bytes or EOF.
+        let responseArrived = expectation(description: "pin response arrives")
+        var responseData = Data()
+        DispatchQueue.global().async {
+            responseData = output.fileHandleForReading.availableData
+            responseArrived.fulfill()
+        }
+        wait(for: [responseArrived], timeout: 2)
+        let response = try XCTUnwrap(try JSONSerialization.jsonObject(with: responseData)
+            as? [String: Any])
+        XCTAssertEqual((response["id"] as? NSNumber)?.int64Value, 7)
+        XCTAssertEqual(response["ok"] as? Bool, true)
+        try input.fileHandleForWriting.close()
+        wait(for: [finished], timeout: 2)
+        try? output.fileHandleForWriting.close()
+        XCTAssertEqual(status, 0)
+    }
+
+    func testSessionPinUnknownProcessFailsClosed() throws {
+        let input = Pipe()
+        input.fileHandleForWriting.write(Data("{\"id\":7,\"op\":\"pin\",\"pid\":2147483646}\n".utf8))
+        try input.fileHandleForWriting.close()
+        let output = Pipe()
+        let status = AccessibilitySessionCommand.run(stdin: input.fileHandleForReading,
+            stdout: output.fileHandleForWriting, stderr: .nullDevice)
+        try output.fileHandleForWriting.close()
+        XCTAssertEqual(status, 0)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: output.fileHandleForReading.readDataToEndOfFile()) as? [String: Any])
+        XCTAssertEqual(object["ok"] as? Bool, false)
+        let error = try XCTUnwrap(object["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "target-not-found")
     }
 
     func testDecodedAccessKitFixtureRegression() throws {

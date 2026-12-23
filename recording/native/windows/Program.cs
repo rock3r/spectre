@@ -29,6 +29,10 @@ internal static class Program
         {
             return AccessibilitySnapshotProtocol.Run(new WindowsUiaTreeReader());
         }
+        if (args is ["accessibility-session"])
+        {
+            return AccessibilitySessionProtocol.Run(new WindowsUiaTreeReader());
+        }
         Options options;
         try
         {

@@ -100,6 +100,7 @@ class SpectreMcpServerTest {
             setOf(
                 "list_processes",
                 "attach",
+                "open",
                 "detach",
                 "windows",
                 "tree",

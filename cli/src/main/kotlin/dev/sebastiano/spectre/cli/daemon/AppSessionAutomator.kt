@@ -1,0 +1,292 @@
+package dev.sebastiano.spectre.cli.daemon
+
+import dev.sebastiano.spectre.agent.AtomicCaptureResult
+import dev.sebastiano.spectre.agent.ExperimentalSpectreAgentApi
+import dev.sebastiano.spectre.agent.transport.NodeSnapshotDto
+import dev.sebastiano.spectre.agent.transport.WindowIdentityDto
+import dev.sebastiano.spectre.agent.transport.WindowSummaryDto
+import dev.sebastiano.spectre.core.app.AppSessionErrorCode
+import dev.sebastiano.spectre.core.app.AppSessionException
+import dev.sebastiano.spectre.core.app.PinnedProcess
+import dev.sebastiano.spectre.recording.RecordingResult
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Parsed `open --window` selector for an app-session window. */
+internal sealed interface AppWindowSelector {
+    data class Index(val index: Int) : AppWindowSelector
+
+    data class Title(val title: String) : AppWindowSelector
+
+    data class NativeId(val id: String) : AppWindowSelector
+
+    companion object {
+        fun parse(raw: String): AppWindowSelector {
+            require(raw.isNotBlank()) { "window selector must not be blank" }
+            return when {
+                raw.startsWith("id:") ->
+                    NativeId(
+                        raw.removePrefix("id:").also {
+                            require(it.isNotBlank()) { "window id selector must not be blank" }
+                        }
+                    )
+                raw.startsWith("title:") ->
+                    Title(
+                        raw.removePrefix("title:").also {
+                            require(it.isNotBlank()) { "window title selector must not be blank" }
+                        }
+                    )
+                raw.startsWith("index:") -> {
+                    val value = raw.removePrefix("index:")
+                    Index(
+                        value.toIntOrNull()?.takeIf { it >= 0 }
+                            ?: throw IllegalArgumentException(
+                                "window index selector must be a non-negative integer"
+                            )
+                    )
+                }
+                raw.all(Char::isDigit) && raw.isNotEmpty() -> Index(raw.toInt())
+                else -> Title(raw)
+            }
+        }
+    }
+}
+
+/**
+ * App-session automator (#683). Tree reads go through the pinned helper backend; Compose-only
+ * operations fail with `unsupported-for-session` rather than pretending to work.
+ */
+@OptIn(ExperimentalSpectreAgentApi::class)
+@Suppress(
+    "TooManyFunctions"
+) // Implements DaemonSessionAutomator; unsupported entries still name op.
+internal class AppSessionAutomator(
+    val pinnedProcess: PinnedProcess,
+    private val backend: AppSessionBackend,
+    private val windowSelector: AppWindowSelector?,
+) : DaemonSessionAutomator {
+    private val closed = AtomicBoolean(false)
+
+    fun accessibilitySnapshot(request: DaemonRequest.AccessibilityTree): DaemonResponse {
+        if (closed.get()) return detachedError()
+        val response =
+            try {
+                backend.snapshot(
+                    pinned = pinnedProcess,
+                    maximumDepth = request.maximumDepth,
+                    maximumNodeCount = request.maximumNodeCount,
+                    timeoutMs = request.timeoutMs,
+                    allowAccessibilityEnable = request.allowAccessibilityEnable,
+                )
+            } catch (exception: AppSessionException) {
+                return DaemonResponse.Error(
+                    code = appErrorCode(exception.code),
+                    message = exception.message ?: exception.code.wireName,
+                    category = exception.code.wireName,
+                )
+            } catch (exception: AppSessionBackendException) {
+                return DaemonResponse.Error(
+                    code = DaemonErrorCode.OperationFailed,
+                    message = "${exception.wireCode}: ${exception.message}",
+                    category = exception.wireCode,
+                )
+            } catch (exception: IOException) {
+                if (closed.get()) return detachedError()
+                return DaemonResponse.Error(
+                    code = DaemonErrorCode.OperationFailed,
+                    message = exception.message ?: "app session helper failed",
+                )
+            }
+        if (closed.get()) return detachedError()
+        return when (response) {
+            is AccessibilitySnapshotResponse.Success -> selectWindow(response.snapshot, request)
+            is AccessibilitySnapshotResponse.Failure -> {
+                val error = response.error
+                val filtered =
+                    error.partialSnapshot?.let { partial ->
+                        when (val choice = chooseWindow(partial, request)) {
+                            is WindowChoice.Selected -> filterSnapshot(partial, choice.window)
+                            is WindowChoice.Failed -> null
+                        }
+                    }
+                DaemonResponse.AccessibilityErrorResult(error.copy(partialSnapshot = filtered))
+            }
+        }
+    }
+
+    private sealed interface WindowChoice {
+        data class Selected(val window: AccessibilityWindow) : WindowChoice
+
+        data class Failed(val message: String) : WindowChoice
+    }
+
+    private fun selectWindow(
+        snapshot: AccessibilitySnapshot,
+        request: DaemonRequest.AccessibilityTree,
+    ): DaemonResponse =
+        when (val choice = chooseWindow(snapshot, request)) {
+            is WindowChoice.Failed -> windowFailure(choice.message)
+            is WindowChoice.Selected ->
+                DaemonResponse.AccessibilitySnapshotResult(filterSnapshot(snapshot, choice.window))
+        }
+
+    private fun chooseWindow(
+        snapshot: AccessibilitySnapshot,
+        request: DaemonRequest.AccessibilityTree,
+    ): WindowChoice {
+        val windows = snapshot.windows
+        if (windows.isEmpty()) {
+            return WindowChoice.Failed("accessibility snapshot has no windows")
+        }
+        val selector = windowSelector ?: AppWindowSelector.Index(request.windowIndex)
+        val matches =
+            when (selector) {
+                is AppWindowSelector.Index -> listOfNotNull(windows.getOrNull(selector.index))
+                is AppWindowSelector.Title -> windows.filter { it.title == selector.title }
+                is AppWindowSelector.NativeId -> windows.filter { it.key == selector.id }
+            }
+        if (matches.size != 1) {
+            val reason =
+                if (matches.isEmpty()) {
+                    "window selector ${describe(selector)} did not match any window"
+                } else {
+                    "window selector ${describe(selector)} matched ${matches.size} windows"
+                }
+            return WindowChoice.Failed("$reason; candidates: ${candidates(windows)}")
+        }
+        return WindowChoice.Selected(matches.single())
+    }
+
+    private fun filterSnapshot(
+        snapshot: AccessibilitySnapshot,
+        selected: AccessibilityWindow,
+    ): AccessibilitySnapshot {
+        val nodes =
+            snapshot.nodes.filter { node ->
+                node.key == selected.key || node.key.startsWith("${selected.key}/")
+            }
+        return snapshot.copy(windows = listOf(selected), nodes = nodes)
+    }
+
+    private fun windowFailure(message: String): DaemonResponse =
+        DaemonResponse.AccessibilityErrorResult(
+            AccessibilityError(AccessibilityErrorCode.TargetNotFound, message)
+        )
+
+    private fun candidates(windows: List<AccessibilityWindow>): String =
+        windows.joinToString(prefix = "[", postfix = "]") { window ->
+            "${window.key} ${window.title ?: "(untitled)"}"
+        }
+
+    private fun describe(selector: AppWindowSelector): String =
+        when (selector) {
+            is AppWindowSelector.Index -> "index ${selector.index}"
+            is AppWindowSelector.Title -> "title \"${selector.title}\""
+            is AppWindowSelector.NativeId -> "id \"${selector.id}\""
+        }
+
+    private fun detachedError(): DaemonResponse.Error =
+        DaemonResponse.Error(
+            code = DaemonErrorCode.OperationFailed,
+            message = "unknown: app session detached while the tree read was in flight",
+            category = "unknown",
+        )
+
+    private fun appErrorCode(code: AppSessionErrorCode): DaemonErrorCode =
+        when (code) {
+            AppSessionErrorCode.UnsupportedForSession -> DaemonErrorCode.UnsupportedForSession
+            AppSessionErrorCode.UnsupportedForBinding -> DaemonErrorCode.UnsupportedForSession
+            else -> DaemonErrorCode.OperationFailed
+        }
+
+    private fun unsupported(operation: String): Nothing =
+        throw AppSessionException(
+            AppSessionErrorCode.UnsupportedForSession,
+            "$operation is not offered for app sessions",
+        )
+
+    override fun windows(): List<WindowSummaryDto> = unsupported("windows")
+
+    override fun windowIdentities(windowIndex: Int?): List<WindowIdentityDto> =
+        unsupported("windowIdentities")
+
+    override fun beginWindowChangeCapture(): Long = unsupported("beginWindowChangeCapture")
+
+    override fun endWindowChangeCapture(token: Long): Long = unsupported("endWindowChangeCapture")
+
+    override fun allNodes(): List<NodeSnapshotDto> = unsupported("allNodes")
+
+    override fun findByTestTag(tag: String): List<NodeSnapshotDto> = unsupported("findByTestTag")
+
+    override fun findByText(text: String, exact: Boolean): List<NodeSnapshotDto> =
+        unsupported("findByText")
+
+    override fun findByContentDescription(description: String): List<NodeSnapshotDto> =
+        unsupported("findByContentDescription")
+
+    override fun findByRole(role: String): List<NodeSnapshotDto> = unsupported("findByRole")
+
+    override fun waitForNode(
+        tag: String?,
+        text: String?,
+        timeoutMs: Long,
+        pollIntervalMs: Long,
+    ): NodeSnapshotDto = unsupported("waitForNode")
+
+    override fun waitUntilGone(
+        tag: String?,
+        text: String?,
+        timeoutMs: Long,
+        pollIntervalMs: Long,
+    ): Unit = unsupported("waitUntilGone")
+
+    override fun waitForVisualIdle(timeoutMs: Long, stableFrames: Int, pollIntervalMs: Long): Unit =
+        unsupported("waitForVisualIdle")
+
+    override fun click(nodeKey: String): Unit = unsupported("click")
+
+    override fun doubleClick(nodeKey: String): Unit = unsupported("doubleClick")
+
+    override fun longClick(nodeKey: String, holdForMs: Long): Unit = unsupported("longClick")
+
+    override fun swipe(
+        fromNodeKey: String?,
+        toNodeKey: String?,
+        startX: Int?,
+        startY: Int?,
+        endX: Int?,
+        endY: Int?,
+        steps: Int,
+        durationMs: Long,
+    ): Unit = unsupported("swipe")
+
+    override fun scrollWheel(nodeKey: String, wheelClicks: Int): Unit = unsupported("scrollWheel")
+
+    override fun pressKey(keyCode: Int, modifiers: Int): Unit = unsupported("pressKey")
+
+    override fun typeText(text: String): Unit = unsupported("typeText")
+
+    override fun focusWindow(nodeKey: String): Unit = unsupported("focusWindow")
+
+    override fun screenshot(windowIndex: Int?, surfaceId: String?, fullscreen: Boolean): ByteArray =
+        unsupported("screenshot")
+
+    override fun capture(windowIndex: Int): AtomicCaptureResult = unsupported("capture")
+
+    override fun startRecording(
+        outputPath: String?,
+        windowIndex: Int,
+        fullscreen: Boolean,
+    ): String = unsupported("startRecording")
+
+    override fun stopRecording(liveSessionIds: Set<String>): RecordingResult =
+        unsupported("stopRecording")
+
+    override fun recordingStatus(): RecordingStatus = RecordingStatus(active = false)
+
+    override fun finalizeRecording(remainingLiveSessionIds: Set<String>): RecordingResult? = null
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) backend.close()
+    }
+}
