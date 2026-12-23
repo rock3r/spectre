@@ -76,7 +76,7 @@ struct MacWindowBindingLedger {
     mutating func refresh(native: [MacNativeWindow], providerMatches: [UInt32: Bool]) {
         let current = Set(native.map(\.id))
         nativeIds = current
-        providerIds = providerIds.intersection(current).union(
+        providerIds = Set(
             providerMatches.filter { $0.value && current.contains($0.key) }.map { $0.key })
     }
 }
@@ -150,16 +150,37 @@ final class MacAppWindowCatalog {
     }
 }
 
+enum MacScreenMapping {
+    /// CGWindow bounds use top-left global coordinates; NSScreen frames use bottom-left.
+    static func appKitRect(from bounds: AccessibilityBounds, primaryHeight: CGFloat) -> CGRect {
+        CGRect(x: CGFloat(bounds.x), y: primaryHeight - CGFloat(bounds.y) - CGFloat(bounds.height),
+               width: CGFloat(bounds.width), height: CGFloat(bounds.height))
+    }
+
+    static func screen(for bounds: AccessibilityBounds, screens: [CGRect],
+                       primaryHeight: CGFloat) -> Int? {
+        let rect = appKitRect(from: bounds, primaryHeight: primaryHeight)
+        return screens.firstIndex { $0.intersects(rect) }
+    }
+}
+
 extension MacNativeWindow {
+    private func screen() -> NSScreen? {
+        let screens = NSScreen.screens
+        let primaryHeight = screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 0
+        if let index = MacScreenMapping.screen(for: bounds, screens: screens.map(\.frame),
+                                               primaryHeight: primaryHeight),
+           index < screens.count {
+            return screens[index]
+        }
+        return NSScreen.main
+    }
+
     func scale() -> Double? {
-        let frame = CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height)
-        let screen = NSScreen.screens.first { $0.frame.intersects(frame) } ?? NSScreen.main
-        return screen.map { Double($0.backingScaleFactor) }
+        screen().map { Double($0.backingScaleFactor) }
     }
 
     func displayName() -> String? {
-        let frame = CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height)
-        let screen = NSScreen.screens.first { $0.frame.intersects(frame) } ?? NSScreen.main
-        return screen?.localizedName
+        screen()?.localizedName
     }
 }

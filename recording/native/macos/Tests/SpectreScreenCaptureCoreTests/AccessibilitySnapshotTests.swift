@@ -174,6 +174,29 @@ final class AccessibilitySnapshotTests: XCTestCase {
         XCTAssertNil(MacProviderCorrelation.uniqueMatch(native, providerWindows: [otherTitle]))
     }
 
+    func testMacScreenMappingConvertsTopLeftBoundsBeforeIntersectingScreens() {
+        let screens = [CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                       CGRect(x: 0, y: 1080, width: 1920, height: 1080)]
+        // A CG-top-left window y=20..220 on the primary screen becomes y=860..1060 in AppKit.
+        let primary = AccessibilityBounds(x: 100, y: 20, width: 400, height: 200)
+        XCTAssertEqual(MacScreenMapping.screen(for: primary, screens: screens,
+                                               primaryHeight: 1080), 0)
+        // A window above the primary screen (CG y=-1500..-1300) maps to AppKit y=2380..2580.
+        let above = AccessibilityBounds(x: 100, y: -1500, width: 400, height: 200)
+        XCTAssertEqual(MacScreenMapping.screen(for: above, screens: screens,
+                                               primaryHeight: 1080), 1)
+    }
+
+    func testMacWindowLedgerRevokesProviderBindingWhenCorrelationFails() {
+        let window = MacNativeWindow(id: 21, title: "App",
+            bounds: AccessibilityBounds(x: 0, y: 0, width: 100, height: 80))
+        var ledger = MacWindowBindingLedger()
+        ledger.refresh(native: [window], providerMatches: [21: true])
+        XCTAssertEqual(ledger.providerIds, [21])
+        ledger.refresh(native: [window], providerMatches: [21: false])
+        XCTAssertTrue(ledger.providerIds.isEmpty)
+    }
+
     func testMacWindowLedgerDropsOldIdAndBindsNewIdOnReopen() {
         let first = MacNativeWindow(id: 11, title: "App",
             bounds: AccessibilityBounds(x: 0, y: 0, width: 100, height: 80))
