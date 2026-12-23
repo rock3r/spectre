@@ -206,13 +206,17 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
         var candidates = EnumerateCandidates();
         lease.Refresh(candidates.Select(candidate => candidate.Handle));
         var windows = new List<WindowsAppWindow>();
+        var published = new List<IntPtr>();
         foreach (var candidate in candidates)
         {
             if (!ValidateCandidate(candidate.Handle)) continue;
             var outer = OuterFrame(candidate.Handle);
             var content = ContentFrame(candidate.Handle, outer);
             var provider = TryProviderElement(candidate.Handle);
-            lease.Refresh(lease.Bound.Append(candidate.Handle));
+            // Provider lookup can block; drain destroy notifications and revalidate the HWND,
+            // owner and lease before publishing the binding.
+            DrainPendingHookEvents();
+            if (!ValidateCandidate(candidate.Handle)) continue;
             var bindings = new List<string> { "native-window" };
             if (provider is not null)
             {
@@ -220,9 +224,11 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
                 bindings.Add("joined");
             }
             var dpi = GetDpiForWindow(candidate.Handle);
+            published.Add(candidate.Handle);
             windows.Add(new WindowsAppWindow(candidate.Handle, candidate.Title, outer, content,
                 dpi == 0 ? 1.0 : dpi / 96.0, bindings));
         }
+        lease.Refresh(published);
         return windows;
     }
 
@@ -267,17 +273,18 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
 
     private static WindowsAppRect OuterFrame(IntPtr hwnd)
     {
+        if (DwmGetRect(hwnd, DwmwaExtendedFrameBounds, out var extended,
+                Marshal.SizeOf<RectNative>()) == 0)
+        {
+            var candidate = ToRect(extended);
+            if (candidate.Width > 0 && candidate.Height > 0) return candidate;
+        }
         GetWindowRect(hwnd, out var rect);
         return ToRect(rect);
     }
 
     private static WindowsAppRect ContentFrame(IntPtr hwnd, WindowsAppRect fallback)
     {
-        if (DwmGetRect(hwnd, DwmwaExtendedFrameBounds, out var rect, Marshal.SizeOf<RectNative>()) == 0)
-        {
-            var candidate = ToRect(rect);
-            if (candidate.Width > 0 && candidate.Height > 0) return candidate;
-        }
         if (GetClientRect(hwnd, out var client))
         {
             var origin = new PointNative();
