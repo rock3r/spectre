@@ -43,7 +43,11 @@ internal interface AppSessionBackend : AutoCloseable {
         allowAccessibilityEnable: Boolean,
     ): AccessibilitySnapshotResponse
 
-    @Throws(IOException::class) fun windows(pinned: PinnedProcess): AppSessionWindowList
+    @Throws(IOException::class)
+    fun windows(
+        pinned: PinnedProcess,
+        allowAccessibilityEnable: Boolean = false,
+    ): AppSessionWindowList
 
     override fun close()
 }
@@ -144,7 +148,10 @@ internal class HelperSessionAppSessionBackend(
         }
     }
 
-    override fun windows(pinned: PinnedProcess): AppSessionWindowList {
+    override fun windows(
+        pinned: PinnedProcess,
+        allowAccessibilityEnable: Boolean,
+    ): AppSessionWindowList {
         val id = nextRequestId.incrementAndGet()
         return try {
             val envelope =
@@ -153,6 +160,7 @@ internal class HelperSessionAppSessionBackend(
                         put("id", id)
                         put("op", "windows")
                         put("pid", pinned.pid)
+                        put("allowAccessibilityEnable", allowAccessibilityEnable)
                     },
                     WINDOWS_TIMEOUT_MS,
                 )

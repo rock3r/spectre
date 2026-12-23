@@ -147,16 +147,45 @@ internal class AppSessionAutomator(
         if (selector is AppWindowSelector.Title) {
             return chooseByTitle(windows, selector.title)
         }
-        return chooseNativeWindow(windows, selector)
+        return chooseNativeWindow(windows, selector, request)
     }
+
+    private fun chooseProviderIndexFallback(
+        windows: List<AccessibilityWindow>,
+        selector: AppWindowSelector,
+    ): WindowChoice =
+        when (selector) {
+            is AppWindowSelector.Index -> {
+                val matches = listOfNotNull(windows.getOrNull(selector.index))
+                if (matches.size == 1) WindowChoice.Selected(matches.single())
+                else
+                    WindowChoice.Failed(
+                        "window selector ${describe(selector)} did not match any window; " +
+                            "candidates: ${candidates(windows)}"
+                    )
+            }
+            else ->
+                WindowChoice.Failed(
+                    "window selector ${describe(selector)} requires native window enumeration"
+                )
+        }
 
     private fun chooseNativeWindow(
         windows: List<AccessibilityWindow>,
         selector: AppWindowSelector,
+        request: DaemonRequest.AccessibilityTree,
     ): WindowChoice {
         val native =
             try {
-                backend.windows(pinnedProcess)
+                backend.windows(pinnedProcess, request.allowAccessibilityEnable)
+            } catch (exception: AppSessionBackendException) {
+                if (exception.wireCode == "invalid-request" || exception.wireCode == "unknown") {
+                    return chooseProviderIndexFallback(windows, selector)
+                }
+                return WindowChoice.Failed(
+                    "could not resolve native window selector ${describe(selector)}: " +
+                        "${exception.wireCode}: ${exception.message}"
+                )
             } catch (exception: IOException) {
                 return WindowChoice.Failed(
                     "could not resolve native window selector ${describe(selector)}: " +

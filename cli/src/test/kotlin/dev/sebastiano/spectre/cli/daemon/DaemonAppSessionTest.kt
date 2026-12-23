@@ -195,7 +195,7 @@ class DaemonAppSessionTest {
                         )
                     )
                 },
-                windowsAction = {
+                windowsAction = { _, _ ->
                     AppSessionWindowList(AppWindowDiscovery.Complete, nativeWindows, emptyList())
                 },
             )
@@ -438,7 +438,7 @@ class DaemonAppSessionTest {
             fixture(
                 backend =
                     FakeAppSessionBackend(
-                        windowsAction = { _ ->
+                        windowsAction = { _, _ ->
                             AppSessionWindowList(
                                 discovery = AppWindowDiscovery.Partial,
                                 windows =
@@ -628,7 +628,7 @@ internal class FakeAppSessionBackend(
                 )
             )
         },
-    private val windowsAction: (PinnedProcess) -> AppSessionWindowList = {
+    private val windowsAction: (PinnedProcess, Boolean) -> AppSessionWindowList = { _, _ ->
         AppSessionWindowList(
             discovery = AppWindowDiscovery.Complete,
             windows =
@@ -681,9 +681,12 @@ internal class FakeAppSessionBackend(
         )
     }
 
-    override fun windows(pinned: PinnedProcess): AppSessionWindowList {
+    override fun windows(
+        pinned: PinnedProcess,
+        allowAccessibilityEnable: Boolean,
+    ): AppSessionWindowList {
         pinnedProcess = pinned
-        return windowsAction(pinned)
+        return windowsAction(pinned, allowAccessibilityEnable)
     }
 
     override fun close() {
