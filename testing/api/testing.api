@@ -437,6 +437,7 @@ public final class dev/sebastiano/spectre/testing/contract/AutomatorOperation : 
 
 public final class dev/sebastiano/spectre/testing/contract/AutomatorTransport : java/lang/Enum {
 	public static final field Agent Ldev/sebastiano/spectre/testing/contract/AutomatorTransport;
+	public static final field App Ldev/sebastiano/spectre/testing/contract/AutomatorTransport;
 	public static final field Cli Ldev/sebastiano/spectre/testing/contract/AutomatorTransport;
 	public static final field Http Ldev/sebastiano/spectre/testing/contract/AutomatorTransport;
 	public static final field InProcess Ldev/sebastiano/spectre/testing/contract/AutomatorTransport;
@@ -553,6 +554,41 @@ public final class dev/sebastiano/spectre/testing/contract/ContractWindow {
 	public final fun getTitle ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/testing/contract/FakeAppSessionDriver : dev/sebastiano/spectre/testing/contract/AutomatorContractDriver {
+	public fun <init> ()V
+	public fun <init> (Ldev/sebastiano/spectre/core/app/PinnedProcess;Ldev/sebastiano/spectre/core/app/WindowBinding;Ldev/sebastiano/spectre/core/app/ProviderState;Ljava/lang/String;)V
+	public synthetic fun <init> (Ldev/sebastiano/spectre/core/app/PinnedProcess;Ldev/sebastiano/spectre/core/app/WindowBinding;Ldev/sebastiano/spectre/core/app/ProviderState;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun allNodes ()Ljava/util/List;
+	public fun click (Ljava/lang/String;)V
+	public fun close ()V
+	public fun doubleClick (Ljava/lang/String;)V
+	public fun findByContentDescription (Ljava/lang/String;)Ljava/util/List;
+	public fun findByRole (Ljava/lang/String;)Ljava/util/List;
+	public fun findByTestTag (Ljava/lang/String;)Ljava/util/List;
+	public fun findByText (Ljava/lang/String;Z)Ljava/util/List;
+	public fun focusWindow (Ljava/lang/String;)V
+	public fun getExpectsFixtureSemantics ()Z
+	public final fun getProcess ()Ldev/sebastiano/spectre/core/app/PinnedProcess;
+	public final fun getProviderState ()Ldev/sebastiano/spectre/core/app/ProviderState;
+	public fun getSupportsAbsenceWait ()Z
+	public fun getSupportsExtendedParity ()Z
+	public fun getSupportsFixtureParity ()Z
+	public fun getSupportsWaitTaxonomy ()Z
+	public fun getTransport ()Ldev/sebastiano/spectre/testing/contract/AutomatorTransport;
+	public final fun getWindowBinding ()Ldev/sebastiano/spectre/core/app/WindowBinding;
+	public final fun getWindowTitle ()Ljava/lang/String;
+	public fun pressKey (II)V
+	public fun screenshotProbe ()Ldev/sebastiano/spectre/testing/contract/ScreenshotProbe;
+	public fun scrollWheel (Ljava/lang/String;I)V
+	public fun swipe (Ljava/lang/String;Ljava/lang/String;)V
+	public fun typeText (Ljava/lang/String;)V
+	public fun waitForNode (Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;
+	public fun waitForNodeFailureCategory (Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;
+	public fun waitUntilGone (Ljava/lang/String;Ljava/lang/String;J)V
+	public fun waitUntilGoneFailure (Ljava/lang/String;Ljava/lang/String;J)Ldev/sebastiano/spectre/testing/contract/ContractWaitFailure;
+	public fun windows ()Ljava/util/List;
 }
 
 public final class dev/sebastiano/spectre/testing/contract/PlatformPrerequisite : java/lang/Enum {
