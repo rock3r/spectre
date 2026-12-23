@@ -20,6 +20,12 @@ public enum class AutomatorTransport {
 
     /** Packaged command-line client. */
     Cli,
+
+    /**
+     * App sessions over the OS accessibility tree (#674, #681): a process and its windows are
+     * targeted without a JVM attach. Compose-only operations are unsupported by design.
+     */
+    App,
 }
 
 /**

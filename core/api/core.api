@@ -544,6 +544,217 @@ public final class dev/sebastiano/spectre/core/WindowTracker {
 	public final fun refresh ()V
 }
 
+public final class dev/sebastiano/spectre/core/app/ActionEffect : java/lang/Enum {
+	public static final field NotChecked Ldev/sebastiano/spectre/core/app/ActionEffect;
+	public static final field NotObserved Ldev/sebastiano/spectre/core/app/ActionEffect;
+	public static final field Observed Ldev/sebastiano/spectre/core/app/ActionEffect;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getWireName ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Ldev/sebastiano/spectre/core/app/ActionEffect;
+	public static fun values ()[Ldev/sebastiano/spectre/core/app/ActionEffect;
+}
+
+public final class dev/sebastiano/spectre/core/app/ActionOutcome {
+	public fun <init> (Ldev/sebastiano/spectre/core/app/ActionSubmission;Ldev/sebastiano/spectre/core/app/ActionEffect;Ljava/util/List;)V
+	public synthetic fun <init> (Ldev/sebastiano/spectre/core/app/ActionSubmission;Ldev/sebastiano/spectre/core/app/ActionEffect;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ldev/sebastiano/spectre/core/app/ActionSubmission;
+	public final fun component2 ()Ldev/sebastiano/spectre/core/app/ActionEffect;
+	public final fun component3 ()Ljava/util/List;
+	public final fun copy (Ldev/sebastiano/spectre/core/app/ActionSubmission;Ldev/sebastiano/spectre/core/app/ActionEffect;Ljava/util/List;)Ldev/sebastiano/spectre/core/app/ActionOutcome;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/ActionOutcome;Ldev/sebastiano/spectre/core/app/ActionSubmission;Ldev/sebastiano/spectre/core/app/ActionEffect;Ljava/util/List;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/ActionOutcome;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getEffect ()Ldev/sebastiano/spectre/core/app/ActionEffect;
+	public final fun getSideEffects ()Ljava/util/List;
+	public final fun getSubmission ()Ldev/sebastiano/spectre/core/app/ActionSubmission;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class dev/sebastiano/spectre/core/app/ActionSideEffect {
+}
+
+public final class dev/sebastiano/spectre/core/app/ActionSideEffect$Activation : dev/sebastiano/spectre/core/app/ActionSideEffect {
+	public static final field INSTANCE Ldev/sebastiano/spectre/core/app/ActionSideEffect$Activation;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/ActionSideEffect$CleanupFailed : dev/sebastiano/spectre/core/app/ActionSideEffect {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Ldev/sebastiano/spectre/core/app/ActionSideEffect$CleanupFailed;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/ActionSideEffect$CleanupFailed;Ljava/lang/String;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/ActionSideEffect$CleanupFailed;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDetail ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/ActionSideEffect$FocusChange : dev/sebastiano/spectre/core/app/ActionSideEffect {
+	public static final field INSTANCE Ldev/sebastiano/spectre/core/app/ActionSideEffect$FocusChange;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/ActionSubmission : java/lang/Enum {
+	public static final field Complete Ldev/sebastiano/spectre/core/app/ActionSubmission;
+	public static final field None Ldev/sebastiano/spectre/core/app/ActionSubmission;
+	public static final field Partial Ldev/sebastiano/spectre/core/app/ActionSubmission;
+	public static final field Unknown Ldev/sebastiano/spectre/core/app/ActionSubmission;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getWireName ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Ldev/sebastiano/spectre/core/app/ActionSubmission;
+	public static fun values ()[Ldev/sebastiano/spectre/core/app/ActionSubmission;
+}
+
+public final class dev/sebastiano/spectre/core/app/AppSessionErrorCode : java/lang/Enum {
+	public static final field JoinAmbiguous Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+	public static final field StaleNode Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+	public static final field StaleRef Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+	public static final field TargetExited Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+	public static final field UnsupportedForBinding Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+	public static final field UnsupportedForSession Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getWireName ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+	public static fun values ()[Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+}
+
+public final class dev/sebastiano/spectre/core/app/AppSessionException : java/lang/RuntimeException {
+	public fun <init> (Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public synthetic fun <init> (Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getCode ()Ldev/sebastiano/spectre/core/app/AppSessionErrorCode;
+}
+
+public abstract interface class dev/sebastiano/spectre/core/app/NativeWindowId {
+}
+
+public final class dev/sebastiano/spectre/core/app/NativeWindowId$MacOs : dev/sebastiano/spectre/core/app/NativeWindowId {
+	public fun <init> (J)V
+	public final fun component1 ()J
+	public final fun copy (J)Ldev/sebastiano/spectre/core/app/NativeWindowId$MacOs;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/NativeWindowId$MacOs;JILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/NativeWindowId$MacOs;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCgWindowId ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/NativeWindowId$Windows : dev/sebastiano/spectre/core/app/NativeWindowId {
+	public fun <init> (J)V
+	public final fun component1 ()J
+	public final fun copy (J)Ldev/sebastiano/spectre/core/app/NativeWindowId$Windows;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/NativeWindowId$Windows;JILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/NativeWindowId$Windows;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHwnd ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/NativeWindowId$X11 : dev/sebastiano/spectre/core/app/NativeWindowId {
+	public fun <init> (J)V
+	public final fun component1 ()J
+	public final fun copy (J)Ldev/sebastiano/spectre/core/app/NativeWindowId$X11;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/NativeWindowId$X11;JILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/NativeWindowId$X11;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getXid ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/PinnedProcess {
+	public fun <init> (JLjava/lang/String;)V
+	public final fun component1 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (JLjava/lang/String;)Ldev/sebastiano/spectre/core/app/PinnedProcess;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/PinnedProcess;JLjava/lang/String;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/PinnedProcess;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPid ()J
+	public final fun getStartIdentity ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/ProviderFrameId {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Ldev/sebastiano/spectre/core/app/ProviderFrameId;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/ProviderFrameId;Ljava/lang/String;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/ProviderFrameId;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getValue ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/ProviderState : java/lang/Enum {
+	public static final field Absent Ldev/sebastiano/spectre/core/app/ProviderState;
+	public static final field Denied Ldev/sebastiano/spectre/core/app/ProviderState;
+	public static final field Pending Ldev/sebastiano/spectre/core/app/ProviderState;
+	public static final field Settled Ldev/sebastiano/spectre/core/app/ProviderState;
+	public static final field Timeout Ldev/sebastiano/spectre/core/app/ProviderState;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getWireName ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Ldev/sebastiano/spectre/core/app/ProviderState;
+	public static fun values ()[Ldev/sebastiano/spectre/core/app/ProviderState;
+}
+
+public final class dev/sebastiano/spectre/core/app/SnapshotRef {
+	public fun <init> (Ljava/lang/String;Ldev/sebastiano/spectre/core/app/WindowBinding;JLjava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ldev/sebastiano/spectre/core/app/WindowBinding;
+	public final fun component3 ()J
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ldev/sebastiano/spectre/core/app/WindowBinding;JLjava/lang/String;)Ldev/sebastiano/spectre/core/app/SnapshotRef;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/SnapshotRef;Ljava/lang/String;Ldev/sebastiano/spectre/core/app/WindowBinding;JLjava/lang/String;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/SnapshotRef;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getNodeKey ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getSnapshotId ()J
+	public final fun getWindowBinding ()Ldev/sebastiano/spectre/core/app/WindowBinding;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class dev/sebastiano/spectre/core/app/WindowBinding {
+}
+
+public final class dev/sebastiano/spectre/core/app/WindowBinding$Joined : dev/sebastiano/spectre/core/app/WindowBinding {
+	public fun <init> (Ldev/sebastiano/spectre/core/app/NativeWindowId;Ldev/sebastiano/spectre/core/app/ProviderFrameId;)V
+	public final fun component1 ()Ldev/sebastiano/spectre/core/app/NativeWindowId;
+	public final fun component2 ()Ldev/sebastiano/spectre/core/app/ProviderFrameId;
+	public final fun copy (Ldev/sebastiano/spectre/core/app/NativeWindowId;Ldev/sebastiano/spectre/core/app/ProviderFrameId;)Ldev/sebastiano/spectre/core/app/WindowBinding$Joined;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/WindowBinding$Joined;Ldev/sebastiano/spectre/core/app/NativeWindowId;Ldev/sebastiano/spectre/core/app/ProviderFrameId;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/WindowBinding$Joined;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getNativeWindowId ()Ldev/sebastiano/spectre/core/app/NativeWindowId;
+	public final fun getProviderFrameId ()Ldev/sebastiano/spectre/core/app/ProviderFrameId;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/WindowBinding$NativeWindow : dev/sebastiano/spectre/core/app/WindowBinding {
+	public fun <init> (Ldev/sebastiano/spectre/core/app/NativeWindowId;)V
+	public final fun component1 ()Ldev/sebastiano/spectre/core/app/NativeWindowId;
+	public final fun copy (Ldev/sebastiano/spectre/core/app/NativeWindowId;)Ldev/sebastiano/spectre/core/app/WindowBinding$NativeWindow;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/WindowBinding$NativeWindow;Ldev/sebastiano/spectre/core/app/NativeWindowId;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/WindowBinding$NativeWindow;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getNativeWindowId ()Ldev/sebastiano/spectre/core/app/NativeWindowId;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/sebastiano/spectre/core/app/WindowBinding$ProviderFrame : dev/sebastiano/spectre/core/app/WindowBinding {
+	public fun <init> (Ldev/sebastiano/spectre/core/app/ProviderFrameId;)V
+	public final fun component1 ()Ldev/sebastiano/spectre/core/app/ProviderFrameId;
+	public final fun copy (Ldev/sebastiano/spectre/core/app/ProviderFrameId;)Ldev/sebastiano/spectre/core/app/WindowBinding$ProviderFrame;
+	public static synthetic fun copy$default (Ldev/sebastiano/spectre/core/app/WindowBinding$ProviderFrame;Ldev/sebastiano/spectre/core/app/ProviderFrameId;ILjava/lang/Object;)Ldev/sebastiano/spectre/core/app/WindowBinding$ProviderFrame;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getProviderFrameId ()Ldev/sebastiano/spectre/core/app/ProviderFrameId;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class dev/sebastiano/spectre/core/capture/AtomicCapture {
 	public fun <init> (Ljava/awt/image/BufferedImage;[BLdev/sebastiano/spectre/core/capture/CaptureDocument;Ljava/lang/String;)V
 	public synthetic fun <init> (Ljava/awt/image/BufferedImage;[BLdev/sebastiano/spectre/core/capture/CaptureDocument;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
