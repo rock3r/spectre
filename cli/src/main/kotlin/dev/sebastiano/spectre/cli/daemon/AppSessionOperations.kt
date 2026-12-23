@@ -52,6 +52,7 @@ internal class AppSessionOperations(
             val sessionId = "app-${request.pid}-$slot"
             val automator =
                 AppSessionAutomator(
+                    sessionId = sessionId,
                     pinnedProcess = pinned,
                     backend = backend,
                     windowSelector = selector,
@@ -96,6 +97,53 @@ internal class AppSessionOperations(
                 openPinFailure(null, exception.message ?: "could not pin process $pid")
             )
         }
+
+    /** Returns null when the session is not an app session so attached handling can proceed. */
+    fun findNodes(request: DaemonRequest.FindAppNode): DaemonResponse? {
+        val session = synchronized(lock) { sessionsById[request.sessionId] } ?: return null
+        val automator = session.automator as? AppSessionAutomator ?: return null
+        return try {
+            when (val result = automator.findAppNodes(request)) {
+                is AppSessionAutomator.FindResult.Nodes ->
+                    DaemonResponse.AppNodes(request.sessionId, result.nodes)
+                is AppSessionAutomator.FindResult.Error -> result.response
+            }
+        } catch (exception: AppSessionException) {
+            appSessionError(exception)
+        } catch (exception: IOException) {
+            DaemonResponse.Error(
+                DaemonErrorCode.OperationFailed,
+                exception.message ?: "app session find failed",
+            )
+        }
+    }
+
+    fun windows(request: DaemonRequest.Windows): DaemonResponse? {
+        val session = synchronized(lock) { sessionsById[request.sessionId] } ?: return null
+        val automator = session.automator as? AppSessionAutomator ?: return null
+        return try {
+            val list = automator.appWindows()
+            DaemonResponse.AppWindows(
+                sessionId = request.sessionId,
+                discovery = list.discovery,
+                windows = list.windows,
+                notes = list.notes,
+            )
+        } catch (exception: AppSessionException) {
+            appSessionError(exception)
+        } catch (exception: AppSessionBackendException) {
+            DaemonResponse.Error(
+                code = DaemonErrorCode.OperationFailed,
+                message = "${exception.wireCode}: ${exception.message}",
+                category = exception.wireCode,
+            )
+        } catch (exception: IOException) {
+            DaemonResponse.Error(
+                DaemonErrorCode.OperationFailed,
+                exception.message ?: "app session windows failed",
+            )
+        }
+    }
 
     /** Returns null when the session is not an app session so attached handling can proceed. */
     fun accessibilityTree(request: DaemonRequest.AccessibilityTree): DaemonResponse? {

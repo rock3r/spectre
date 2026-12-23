@@ -1,0 +1,142 @@
+package dev.sebastiano.spectre.cli.daemon
+
+import dev.sebastiano.spectre.core.app.ProviderFrameId
+import dev.sebastiano.spectre.core.app.WindowBinding
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class DaemonAppFindTest {
+
+    @Test
+    fun `find returns every duplicate id match with decodable refs`() {
+        val registry = registry()
+        val opened = assertIs<DaemonResponse.Opened>(registry.handle(DaemonRequest.Open(44)))
+
+        val found =
+            assertIs<DaemonResponse.AppNodes>(
+                registry.handle(
+                    DaemonRequest.FindAppNode(sessionId = opened.sessionId, id = "opener")
+                )
+            )
+
+        assertEquals(2, found.nodes.size)
+        assertEquals(listOf("w0/opener", "w0/opener/0"), found.nodes.map { it.key })
+        found.nodes.forEach { node ->
+            val decoded = AppSnapshotRefCodec.decode(assertNotNull(node.ref))
+            assertEquals("app-44-1", decoded.sessionId)
+            assertEquals(1L, decoded.snapshotId)
+            assertEquals(node.key, decoded.nodeKey)
+            assertEquals(
+                WindowBinding.ProviderFrame(ProviderFrameId("w0")),
+                decoded.windowBinding,
+            )
+        }
+    }
+
+    @Test
+    fun `interleaved tree snapshots with the same key carry distinct refs`() {
+        val registry = registry()
+        val opened = assertIs<DaemonResponse.Opened>(registry.handle(DaemonRequest.Open(44)))
+
+        val first =
+            assertIs<DaemonResponse.AccessibilitySnapshotResult>(
+                registry.handle(DaemonRequest.AccessibilityTree(sessionId = opened.sessionId))
+            )
+        val second =
+            assertIs<DaemonResponse.AccessibilitySnapshotResult>(
+                registry.handle(DaemonRequest.AccessibilityTree(sessionId = opened.sessionId))
+            )
+
+        val firstRoot = first.snapshot.nodes.first { it.key == "w0/opener" }
+        val secondRoot = second.snapshot.nodes.first { it.key == "w0/opener" }
+        assertNotEquals(firstRoot.ref, secondRoot.ref)
+        assertEquals(1L, AppSnapshotRefCodec.decode(assertNotNull(firstRoot.ref)).snapshotId)
+        assertEquals(2L, AppSnapshotRefCodec.decode(assertNotNull(secondRoot.ref)).snapshotId)
+        assertEquals(
+            "w0/opener",
+            AppSnapshotRefCodec.decode(assertNotNull(secondRoot.ref)).nodeKey,
+        )
+    }
+
+    @Test
+    fun `find filters by role name state and window and keeps testTag untouched`() {
+        val registry = registry()
+        val opened = assertIs<DaemonResponse.Opened>(registry.handle(DaemonRequest.Open(44)))
+
+        val byName =
+            assertIs<DaemonResponse.AppNodes>(
+                registry.handle(
+                    DaemonRequest.FindAppNode(
+                        sessionId = opened.sessionId,
+                        role = "button",
+                        name = "Open",
+                        states = listOf("enabled"),
+                    )
+                )
+            )
+        assertEquals(listOf("w0/opener"), byName.nodes.map { it.key })
+        assertTrue(byName.nodes.all { it.ref != null })
+
+        val byWindow =
+            assertIs<DaemonResponse.AppNodes>(
+                registry.handle(
+                    DaemonRequest.FindAppNode(sessionId = opened.sessionId, window = "w0")
+                )
+            )
+        assertEquals(3, byWindow.nodes.size)
+        assertTrue(byWindow.nodes.all { it.ref != null })
+    }
+
+    private fun registry(): DaemonSessionRegistry =
+        DaemonSessionRegistry(
+            hotReloadSessionFactory = { null },
+            attachAutomator = { TestDaemonSessionAutomator() },
+            appSessionBackendFactory = {
+                FakeAppSessionBackend(
+                    snapshotAction = { _, _, _, _, _ ->
+                        AccessibilitySnapshotResponse.Success(
+                            AccessibilitySnapshot(
+                                schemaVersion = 2,
+                                source = "os-accessibility",
+                                capturedAt = "now",
+                                windows =
+                                    listOf(
+                                        AccessibilityWindow(
+                                            "w0",
+                                            "Fixture",
+                                            AccessibilityRect(0, 0, 100, 100),
+                                            BoundsSpace.Screen,
+                                        )
+                                    ),
+                                nodes =
+                                    listOf(
+                                        node("w0/opener", "opener", "button", "Open"),
+                                        node("w0/root", null, "group", "Root"),
+                                        node("w0/opener/0", "opener", "button", "Second"),
+                                    ),
+                            )
+                        )
+                    }
+                )
+            },
+        )
+
+    private fun node(key: String, id: String?, role: String, name: String): AccessibilityNode =
+        AccessibilityNode(
+            key = key,
+            parentKey = null,
+            id = id,
+            platformRole = "platform-$role",
+            role = role,
+            name = name,
+            states = listOf("enabled"),
+            value = null,
+            bounds = AccessibilityRect(0, 0, 10, 10),
+            onScreen = true,
+        )
+
+    private fun assertNotNull(value: String?): String = requireNotNull(value)
+}

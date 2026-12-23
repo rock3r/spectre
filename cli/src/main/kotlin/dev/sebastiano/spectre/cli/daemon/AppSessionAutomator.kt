@@ -5,9 +5,14 @@ import dev.sebastiano.spectre.agent.ExperimentalSpectreAgentApi
 import dev.sebastiano.spectre.agent.transport.NodeSnapshotDto
 import dev.sebastiano.spectre.agent.transport.WindowIdentityDto
 import dev.sebastiano.spectre.agent.transport.WindowSummaryDto
+import dev.sebastiano.spectre.core.app.AppNodeSelector
+import dev.sebastiano.spectre.core.app.AppNodeSelectorTarget
 import dev.sebastiano.spectre.core.app.AppSessionErrorCode
 import dev.sebastiano.spectre.core.app.AppSessionException
 import dev.sebastiano.spectre.core.app.PinnedProcess
+import dev.sebastiano.spectre.core.app.ProviderFrameId
+import dev.sebastiano.spectre.core.app.SnapshotRef
+import dev.sebastiano.spectre.core.app.WindowBinding
 import dev.sebastiano.spectre.recording.RecordingResult
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,6 +66,7 @@ internal sealed interface AppWindowSelector {
     "TooManyFunctions"
 ) // Implements DaemonSessionAutomator; unsupported entries still name op.
 internal class AppSessionAutomator(
+    val sessionId: String,
     val pinnedProcess: PinnedProcess,
     private val backend: AppSessionBackend,
     private val windowSelector: AppWindowSelector?,
@@ -99,7 +105,8 @@ internal class AppSessionAutomator(
             }
         if (closed.get()) return detachedError()
         return when (response) {
-            is AccessibilitySnapshotResponse.Success -> selectWindow(response.snapshot, request)
+            is AccessibilitySnapshotResponse.Success ->
+                selectWindow(response.snapshot, request, response.snapshotId ?: 0L)
             is AccessibilitySnapshotResponse.Failure -> {
                 val error = response.error
                 val filtered =
@@ -128,11 +135,163 @@ internal class AppSessionAutomator(
     private fun selectWindow(
         snapshot: AccessibilitySnapshot,
         request: DaemonRequest.AccessibilityTree,
+        snapshotId: Long,
     ): DaemonResponse =
         when (val choice = chooseWindow(snapshot, request)) {
             is WindowChoice.Failed -> windowFailure(choice.message)
-            is WindowChoice.Selected ->
-                DaemonResponse.AccessibilitySnapshotResult(filterSnapshot(snapshot, choice.window))
+            is WindowChoice.Selected -> {
+                val filtered = filterSnapshot(snapshot, choice.window)
+                val withRefs =
+                    filtered.copy(
+                        nodes =
+                            filtered.nodes.map { node ->
+                                node.copy(ref = refFor(snapshotId, choice.window.key, node.key))
+                            }
+                    )
+                DaemonResponse.AccessibilitySnapshotResult(withRefs)
+            }
+        }
+
+    private fun refFor(snapshotId: Long, windowKey: String, nodeKey: String): String =
+        AppSnapshotRefCodec.encode(
+            SnapshotRef(
+                sessionId = sessionId,
+                windowBinding = WindowBinding.ProviderFrame(ProviderFrameId(windowKey)),
+                snapshotId = snapshotId,
+                nodeKey = nodeKey,
+            )
+        )
+
+    sealed interface FindResult {
+        data class Nodes(val nodes: List<AccessibilityNode>) : FindResult
+
+        data class Error(val response: DaemonResponse) : FindResult
+    }
+
+    private sealed interface SnapshotLoad {
+        data class Loaded(val snapshot: AccessibilitySnapshot, val snapshotId: Long) : SnapshotLoad
+
+        data class Failed(val response: DaemonResponse) : SnapshotLoad
+    }
+
+    private fun loadSnapshot(
+        maximumDepth: Int,
+        maximumNodeCount: Int,
+        timeoutMs: Long,
+        allowAccessibilityEnable: Boolean,
+    ): SnapshotLoad {
+        if (closed.get()) return SnapshotLoad.Failed(detachedError())
+        val response =
+            try {
+                backend.snapshot(
+                    pinned = pinnedProcess,
+                    maximumDepth = maximumDepth,
+                    maximumNodeCount = maximumNodeCount,
+                    timeoutMs = timeoutMs,
+                    allowAccessibilityEnable = allowAccessibilityEnable,
+                )
+            } catch (exception: AppSessionException) {
+                return SnapshotLoad.Failed(
+                    DaemonResponse.Error(
+                        code = appErrorCode(exception.code),
+                        message = exception.message ?: exception.code.wireName,
+                        category = exception.code.wireName,
+                    )
+                )
+            } catch (exception: AppSessionBackendException) {
+                return SnapshotLoad.Failed(
+                    DaemonResponse.Error(
+                        code = DaemonErrorCode.OperationFailed,
+                        message = "${exception.wireCode}: ${exception.message}",
+                        category = exception.wireCode,
+                    )
+                )
+            } catch (exception: IOException) {
+                if (closed.get()) return SnapshotLoad.Failed(detachedError())
+                return SnapshotLoad.Failed(
+                    DaemonResponse.Error(
+                        code = DaemonErrorCode.OperationFailed,
+                        message = exception.message ?: "app session helper failed",
+                    )
+                )
+            }
+        if (closed.get()) return SnapshotLoad.Failed(detachedError())
+        return when (response) {
+            is AccessibilitySnapshotResponse.Success ->
+                SnapshotLoad.Loaded(response.snapshot, response.snapshotId ?: 0L)
+            is AccessibilitySnapshotResponse.Failure ->
+                SnapshotLoad.Failed(DaemonResponse.AccessibilityErrorResult(response.error))
+        }
+    }
+
+    fun findAppNodes(request: DaemonRequest.FindAppNode): FindResult {
+        val load =
+            loadSnapshot(
+                request.maximumDepth,
+                request.maximumNodeCount,
+                request.timeoutMs,
+                request.allowAccessibilityEnable,
+            )
+        if (load is SnapshotLoad.Failed) return FindResult.Error(load.response)
+        val loaded = load as SnapshotLoad.Loaded
+        val snapshot = loaded.snapshot
+        val snapshotId = loaded.snapshotId
+        val selector =
+            try {
+                AppNodeSelector(
+                    id = request.id,
+                    role = request.role,
+                    name = request.name,
+                    states = request.states.toSet(),
+                    window = request.window ?: sessionWindowFilter(),
+                )
+            } catch (exception: IllegalArgumentException) {
+                return FindResult.Error(
+                    DaemonResponse.AccessibilityErrorResult(
+                        AccessibilityError(
+                            AccessibilityErrorCode.Unknown,
+                            exception.message ?: "invalid app node selector",
+                            rawCode = "invalid-request",
+                        )
+                    )
+                )
+            }
+        val matches =
+            snapshot.nodes.mapNotNull { node ->
+                val window =
+                    snapshot.windows.firstOrNull { candidate ->
+                        node.key == candidate.key || node.key.startsWith("${candidate.key}/")
+                    } ?: return@mapNotNull null
+                val target = nodeSelectorTarget(node, window, snapshot.windows.indexOf(window))
+                if (!selector.matches(target)) return@mapNotNull null
+                node.copy(ref = refFor(snapshotId, window.key, node.key))
+            }
+        return FindResult.Nodes(matches)
+    }
+
+    private fun sessionWindowFilter(): String? =
+        when (val selector = windowSelector) {
+            null -> null
+            is AppWindowSelector.Index -> selector.index.toString()
+            is AppWindowSelector.Title -> selector.title
+            is AppWindowSelector.NativeId -> selector.id
+        }
+
+    private fun nodeSelectorTarget(
+        node: AccessibilityNode,
+        window: AccessibilityWindow,
+        windowIndex: Int,
+    ): AppNodeSelectorTarget =
+        object : AppNodeSelectorTarget {
+            override val key: String = node.key
+            override val windowKey: String = window.key
+            override val windowTitle: String? = window.title
+            override val windowIndex: Int = windowIndex
+            override val id: String? = node.id
+            override val role: String? = node.role
+            override val platformRole: String? = node.platformRole
+            override val name: String? = node.name
+            override val states: List<String> = node.states
         }
 
     private fun chooseWindow(

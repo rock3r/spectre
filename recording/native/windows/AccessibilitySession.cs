@@ -21,13 +21,14 @@ internal static class AccessibilitySessionProtocol
     {
         Pinned? pinned = null;
         WindowsAppWindowCatalog? windows = null;
+        long nextSnapshotId = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000L;
         try
         {
             string? line;
             while ((line = input.ReadLine()) is not null)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                output.WriteLine(Handle(reader, line, ref pinned, ref windows));
+                output.WriteLine(Handle(reader, line, ref pinned, ref windows, ref nextSnapshotId));
                 output.Flush();
             }
             return 0;
@@ -40,7 +41,7 @@ internal static class AccessibilitySessionProtocol
     }
 
     private static string Handle(IAccessibilityTreeReader reader, string line, ref Pinned? pinned,
-        ref WindowsAppWindowCatalog? windows)
+        ref WindowsAppWindowCatalog? windows, ref long nextSnapshotId)
     {
         long id = 0;
         try
@@ -53,7 +54,7 @@ internal static class AccessibilitySessionProtocol
             return op switch
             {
                 "pin" => Pin(id, root, ref pinned, ref windows),
-                "snapshot" => Snapshot(reader, id, root, pinned),
+                "snapshot" => Snapshot(reader, id, root, pinned, ref nextSnapshotId),
                 "windows" => Windows(id, root, pinned, ref windows),
                 _ => Error(id, "invalid-request", $"unknown accessibility session op '{op}'"),
             };
@@ -110,7 +111,8 @@ internal static class AccessibilitySessionProtocol
         }
     }
 
-    private static string Snapshot(IAccessibilityTreeReader reader, long id, JsonElement root, Pinned? pinned)
+    private static string Snapshot(IAccessibilityTreeReader reader, long id, JsonElement root, Pinned? pinned,
+        ref long nextSnapshotId)
     {
         if (pinned is null)
             return Error(id, "target-exited", "process must be pinned before reading the tree");
@@ -138,10 +140,13 @@ internal static class AccessibilitySessionProtocol
                 new AccessibilityReadLimits(maximumDepth, maximumNodeCount, timeoutMs, () => watch.ElapsedMilliseconds));
             if (windows.Count == 0)
                 return SessionError(id, "target-not-found", "No matching top-level window was found", null);
+            var snapshotId = nextSnapshotId;
+            nextSnapshotId += 1;
             return JsonSerializer.Serialize(new
             {
                 id,
                 ok = true,
+                snapshotId,
                 snapshot = AccessibilitySnapshotProtocol.Snapshot(windows),
             }, AccessibilitySnapshotProtocol.JsonOptions);
         }

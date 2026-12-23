@@ -29,6 +29,7 @@ class AppSessionBackendTest {
                 )
 
             val success = assertIs<AccessibilitySnapshotResponse.Success>(response)
+            assertEquals(42L, success.snapshotId)
             assertEquals(listOf("w0"), success.snapshot.windows.map { it.key })
             assertEquals("Fixture", success.snapshot.windows.single().title)
         } finally {

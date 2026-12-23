@@ -188,6 +188,7 @@ object AccessibilityHelperFixture {
         return buildJsonObject {
             put("id", id)
             put("ok", true)
+            put("snapshotId", 42)
             put("snapshot", sessionSnapshot())
         }
     }

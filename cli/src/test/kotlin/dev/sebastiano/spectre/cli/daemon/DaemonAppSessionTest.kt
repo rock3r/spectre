@@ -401,6 +401,8 @@ internal class FakeAppSessionBackend(
         return pinned
     }
 
+    private var nextSnapshotId = 0L
+
     override fun snapshot(
         pinned: PinnedProcess,
         maximumDepth: Int,
@@ -409,13 +411,19 @@ internal class FakeAppSessionBackend(
         allowAccessibilityEnable: Boolean,
     ): AccessibilitySnapshotResponse {
         pinnedProcess = pinned
-        return snapshotAction(
-            pinned,
-            maximumDepth,
-            maximumNodeCount,
-            timeoutMs,
-            allowAccessibilityEnable,
-        )
+        val response =
+            snapshotAction(
+                pinned,
+                maximumDepth,
+                maximumNodeCount,
+                timeoutMs,
+                allowAccessibilityEnable,
+            )
+        if (response is AccessibilitySnapshotResponse.Success && response.snapshotId == null) {
+            nextSnapshotId += 1
+            return response.copy(snapshotId = nextSnapshotId)
+        }
+        return response
     }
 
     override fun windows(

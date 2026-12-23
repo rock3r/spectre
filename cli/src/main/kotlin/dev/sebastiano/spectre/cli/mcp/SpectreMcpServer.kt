@@ -66,6 +66,7 @@ public object SpectreMcpServer {
         registerDiscoveryTools(server, request)
         registerAccessibilityTool(server, request)
         registerSessionTools(server, request)
+        registerFindTool(server, request)
         registerRecordingTools(server, request)
     }
 
@@ -148,20 +149,6 @@ public object SpectreMcpServer {
             request(DaemonRequest.AllNodes(call.requiredSessionId())).asResult {
                 it is DaemonResponse.Nodes
             }
-        }
-        server.addTool(
-            name = "find",
-            description =
-                "Find semantics nodes by exact Compose test tag. Returned node keys are ephemeral.",
-            inputSchema = schema("session_id" to "string", "test_tag" to "string"),
-        ) { call ->
-            request(
-                    DaemonRequest.FindByTestTag(
-                        call.requiredSessionId(),
-                        call.requiredString("test_tag"),
-                    )
-                )
-                .asResult { it is DaemonResponse.Nodes }
         }
         server.addTool(
             name = "find_text",

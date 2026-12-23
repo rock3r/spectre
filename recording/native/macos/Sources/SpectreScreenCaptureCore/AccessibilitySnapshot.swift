@@ -653,6 +653,16 @@ private final class AccessibilityLineReader {
 private final class AccessibilitySessionState {
     var pinned: AccessibilityProcessPin?
     var windows: MacAppWindowCatalog?
+    var nextSnapshotId: Int64 = Int64(Date().timeIntervalSince1970 * 1_000_000)
+    var retainedSnapshotIds: [Int64] = []
+
+    func allocateSnapshotId() -> Int64 {
+        let value = nextSnapshotId
+        nextSnapshotId += 1
+        retainedSnapshotIds.append(value)
+        while retainedSnapshotIds.count > 4 { retainedSnapshotIds.removeFirst() }
+        return value
+    }
 }
 
 public enum AccessibilitySessionCommand {
@@ -689,7 +699,7 @@ public enum AccessibilitySessionCommand {
         switch op {
         case "pin": return pin(id: id, object: object, state: state)
         case "snapshot":
-            return snapshot(id: id, object: object, pinned: state.pinned, trusted: trusted)
+            return snapshot(id: id, object: object, state: state, trusted: trusted)
         case "windows": return windows(id: id, state: state)
         default:
             return sessionError(id: id, code: "invalid-request", message: "unknown op \(op)")
@@ -719,8 +729,8 @@ public enum AccessibilitySessionCommand {
     }
 
     private static func snapshot(id: Int64, object: [String: Any],
-                                 pinned: AccessibilityProcessPin?, trusted: () -> Bool) -> [String: Any] {
-        guard let pin = pinned else {
+                                 state: AccessibilitySessionState, trusted: () -> Bool) -> [String: Any] {
+        guard let pin = state.pinned else {
             return sessionError(id: id, code: "target-exited",
                                 message: "process must be pinned before reading the tree")
         }
@@ -749,7 +759,8 @@ public enum AccessibilitySessionCommand {
                   let snapshotObject = try? JSONSerialization.jsonObject(with: encoded) else {
                 return sessionError(id: id, code: "unknown", message: "snapshot could not be encoded")
             }
-            return ["id": id, "ok": true, "snapshot": snapshotObject]
+            return ["id": id, "ok": true, "snapshotId": state.allocateSnapshotId(),
+                    "snapshot": snapshotObject]
         } catch let error as AccessibilityCaptureError {
             switch error {
             case let .targetNotFound(message):

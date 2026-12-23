@@ -292,3 +292,11 @@ before validating `_NET_WM_PID`; `DestroyNotify` or a lost X connection invalida
 same-process close/reopen binds the new XID only. On Wayland there is no compositor window list for
 ordinary clients: windows come from AT-SPI frames with `provider-frame` bindings, native metadata is
 null, `discovery` is `partial`, and `notes` says so.
+
+### Snapshot ids and app node refs
+
+A successful session `snapshot` response includes a `snapshotId` (monotonic for that helper
+process, seeded from a per-process epoch). Each helper keeps the last four snapshot ids; eviction,
+detach and a helper restart make an old reference stale (`stale-ref`). Toolkit element identity can
+be reused for a new element, so Spectre reports a defunct retained element as `stale-node` and does
+not attempt cross-snapshot stale detection here (#675 owns that).
