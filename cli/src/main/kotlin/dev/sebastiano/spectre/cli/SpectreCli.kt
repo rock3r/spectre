@@ -1287,6 +1287,7 @@ private class WindowsCommand(
     ): AppWindowJson =
         AppWindowJson(
             index = window.index,
+            providerKey = window.providerKey,
             nativeId = window.nativeId,
             title = window.title,
             outerFrame = window.outerFrame?.let { RectJson(it.x, it.y, it.width, it.height) },
@@ -1674,6 +1675,7 @@ private data class AppWindowsJson(
 @Serializable
 private data class AppWindowJson(
     val index: Int,
+    val providerKey: String? = null,
     val nativeId: String? = null,
     val title: String? = null,
     val outerFrame: RectJson? = null,

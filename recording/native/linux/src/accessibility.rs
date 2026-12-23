@@ -142,6 +142,7 @@ pub(crate) struct Response {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionWindow {
     pub(crate) index: usize,
+    pub(crate) provider_key: Option<String>,
     pub(crate) native_id: Option<String>,
     title: Option<String>,
     pub(crate) outer_frame: Option<Rect>,
@@ -374,6 +375,7 @@ fn session_windows(request: SessionRequest, state: &mut SessionState) -> Respons
                     .enumerate()
                     .map(|(index, window)| SessionWindow {
                         index,
+                        provider_key: None,
                         native_id: Some(window.xid.to_string()),
                         title: window.title,
                         outer_frame: window.outer.map(|(x, y, width, height)| Rect {
@@ -500,6 +502,7 @@ pub(crate) fn wayland_windows_response(id: u64, windows: Vec<Window>) -> Respons
             .enumerate()
             .map(|(index, window)| SessionWindow {
                 index,
+                provider_key: Some(window.key),
                 native_id: None,
                 title: window.title,
                 outer_frame: Some(window.bounds.clone()),

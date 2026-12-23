@@ -704,6 +704,7 @@ public enum class AppWindowDiscovery {
 @Serializable
 public data class AppWindowSummary(
     public val index: Int,
+    public val providerKey: String? = null,
     public val nativeId: String? = null,
     public val title: String? = null,
     public val outerFrame: AccessibilityRect? = null,

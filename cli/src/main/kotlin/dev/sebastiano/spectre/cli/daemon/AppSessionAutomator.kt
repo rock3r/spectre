@@ -217,17 +217,25 @@ internal class AppSessionAutomator(
         chosen: AppWindowSummary,
         selector: AppWindowSelector,
     ): WindowChoice {
-        val titleCandidates =
-            if (chosen.title == null) emptyList() else windows.filter { it.title == chosen.title }
+        val providerKey = chosen.providerKey
+        val providerMatches =
+            if (providerKey != null) windows.filter { it.key == providerKey } else emptyList()
         val matches =
-            if (titleCandidates.size == 1) {
-                titleCandidates
+            if (providerMatches.size == 1) {
+                providerMatches
             } else {
-                windows.filter { window ->
-                    val outer = chosen.outerFrame
-                    val content = chosen.contentFrame
-                    (outer != null && window.bounds.matches(outer)) ||
-                        (content != null && window.bounds.matches(content))
+                val titleCandidates =
+                    if (chosen.title == null) emptyList()
+                    else windows.filter { it.title == chosen.title }
+                if (titleCandidates.size == 1) {
+                    titleCandidates
+                } else {
+                    windows.filter { window ->
+                        val outer = chosen.outerFrame
+                        val content = chosen.contentFrame
+                        (outer != null && window.bounds.matches(outer)) ||
+                            (content != null && window.bounds.matches(content))
+                    }
                 }
             }
         if (matches.size != 1) {
@@ -263,7 +271,7 @@ internal class AppSessionAutomator(
 
     private fun nativeCandidates(windows: List<AppWindowSummary>): String =
         windows.joinToString(prefix = "[", postfix = "]") { window ->
-            "${window.index} ${window.nativeId ?: "(no native id)"} " +
+            "${window.index} ${window.providerKey ?: window.nativeId ?: "(no id)"} " +
                 "${window.title ?: "(untitled)"}"
         }
 
