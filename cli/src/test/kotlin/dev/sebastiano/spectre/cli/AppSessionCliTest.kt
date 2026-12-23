@@ -1,6 +1,9 @@
 package dev.sebastiano.spectre.cli
 
+import dev.sebastiano.spectre.cli.daemon.AccessibilityRect
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
+import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
+import dev.sebastiano.spectre.cli.daemon.AppWindowSummary
 import dev.sebastiano.spectre.cli.daemon.DaemonRequest
 import dev.sebastiano.spectre.cli.daemon.DaemonResponse
 import kotlin.test.Test
@@ -8,6 +11,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class AppSessionCliTest {
 
@@ -34,6 +39,52 @@ class AppSessionCliTest {
                 "\"sessionInfo\":null}\n",
             output.toString(),
         )
+    }
+
+    @Test
+    fun `app windows print partial discovery and bindings in human and JSON output`() {
+        val response =
+            DaemonResponse.AppWindows(
+                sessionId = "app-42-1",
+                discovery = AppWindowDiscovery.Partial,
+                windows =
+                    listOf(
+                        AppWindowSummary(
+                            index = 0,
+                            nativeId = null,
+                            title = "Rune",
+                            outerFrame = AccessibilityRect(0, 0, 640, 480),
+                            contentFrame = AccessibilityRect(0, 0, 640, 480),
+                            boundsSpace = "window",
+                            bindings = listOf("provider-frame"),
+                        )
+                    ),
+                notes = listOf("discovery is partial: no compositor window list"),
+            )
+        val human = StringBuilder()
+        val humanCli =
+            SpectreCli(
+                request = { request ->
+                    assertEquals(DaemonRequest.Windows("app-42-1"), request)
+                    response
+                },
+                output = human,
+            )
+        assertEquals(0, humanCli.run(listOf("windows", "app-42-1")))
+        assertTrue(human.contains("Window discovery is partial."), human.toString())
+        assertTrue(human.contains("provider-frame"), human.toString())
+        assertTrue(human.contains("Rune"), human.toString())
+
+        val json = StringBuilder()
+        val jsonCli =
+            SpectreCli(
+                request = { response },
+                output = json,
+            )
+        assertEquals(0, jsonCli.run(listOf("windows", "app-42-1", "--json")))
+        val body = Json.parseToJsonElement(json.toString().trim()).jsonObject
+        assertEquals("partial", body.getValue("discovery").jsonPrimitive.content)
+        assertTrue(body.toString().contains("provider-frame"))
     }
 
     @Test

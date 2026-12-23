@@ -283,3 +283,12 @@ Before every snapshot the helper re-checks the pin and returns `target-exited` i
 exited or its identity changed (PID reuse). Structured snapshot errors reuse the codes above. A
 snapshot that is still running at its deadline is reported as `timeout`; closing standard input
 stops the helper and drops the pin. The helper never owns or kills the target process.
+
+### Window enumeration (`windows`)
+
+`{"id":3,"op":"windows"}` lists the pinned process's windows. On X11 each native-window binding
+is an XID whose connection selected `StructureNotify` and confirmed the selection with `XSync`
+before validating `_NET_WM_PID`; `DestroyNotify` or a lost X connection invalidates it, and a
+same-process close/reopen binds the new XID only. On Wayland there is no compositor window list for
+ordinary clients: windows come from AT-SPI frames with `provider-frame` bindings, native metadata is
+null, `discovery` is `partial`, and `notes` says so.

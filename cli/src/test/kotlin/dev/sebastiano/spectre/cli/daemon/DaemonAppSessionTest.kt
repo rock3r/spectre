@@ -356,6 +356,43 @@ class DaemonAppSessionTest {
     }
 
     @Test
+    fun `app session windows returns bindings and a partial Wayland marker`() {
+        val fixture =
+            fixture(
+                backend =
+                    FakeAppSessionBackend(
+                        windowsAction = { _ ->
+                            AppSessionWindowList(
+                                discovery = AppWindowDiscovery.Partial,
+                                windows =
+                                    listOf(
+                                        AppWindowSummary(
+                                            index = 0,
+                                            nativeId = null,
+                                            title = "Rune",
+                                            outerFrame = AccessibilityRect(0, 0, 640, 480),
+                                            contentFrame = AccessibilityRect(0, 0, 640, 480),
+                                            scale = null,
+                                            display = null,
+                                            boundsSpace = "window",
+                                            bindings = listOf("provider-frame"),
+                                        )
+                                    ),
+                                notes = listOf("discovery is partial: no compositor window list"),
+                            )
+                        }
+                    )
+            )
+        val opened =
+            assertIs<DaemonResponse.Opened>(fixture.registry.handle(DaemonRequest.Open(44)))
+        val response = fixture.registry.handle(DaemonRequest.Windows(opened.sessionId))
+        val windows = assertIs<DaemonResponse.AppWindows>(response)
+        assertEquals(AppWindowDiscovery.Partial, windows.discovery)
+        assertEquals(listOf("provider-frame"), windows.windows.single().bindings)
+        assertTrue(windows.notes.single().contains("partial"))
+    }
+
+    @Test
     fun `commands the app session lacks fail with unsupported-for-session and name the operation`() {
         val fixture = fixture()
         val opened =
@@ -364,7 +401,6 @@ class DaemonAppSessionTest {
 
         val checks =
             listOf(
-                DaemonRequest.Windows(sessionId) to "windows",
                 DaemonRequest.AllNodes(sessionId) to "allNodes",
                 DaemonRequest.FindByTestTag(sessionId, "tag") to "findByTestTag",
                 DaemonRequest.Click(sessionId, "w0/root") to "click",
@@ -515,6 +551,26 @@ internal class FakeAppSessionBackend(
                 )
             )
         },
+    private val windowsAction: (PinnedProcess) -> AppSessionWindowList = {
+        AppSessionWindowList(
+            discovery = AppWindowDiscovery.Complete,
+            windows =
+                listOf(
+                    AppWindowSummary(
+                        index = 0,
+                        nativeId = "42",
+                        title = "Fixture",
+                        outerFrame = AccessibilityRect(0, 0, 10, 10),
+                        contentFrame = AccessibilityRect(0, 0, 10, 10),
+                        scale = 1.0,
+                        display = ":99",
+                        boundsSpace = "screen",
+                        bindings = listOf("native-window"),
+                    )
+                ),
+            notes = emptyList(),
+        )
+    },
     private val closeAction: () -> Unit = {},
 ) : AppSessionBackend {
     var pinnedProcess: PinnedProcess? = null
@@ -546,6 +602,11 @@ internal class FakeAppSessionBackend(
             timeoutMs,
             allowAccessibilityEnable,
         )
+    }
+
+    override fun windows(pinned: PinnedProcess): AppSessionWindowList {
+        pinnedProcess = pinned
+        return windowsAction(pinned)
     }
 
     override fun close() {

@@ -37,6 +37,33 @@ class AppSessionBackendTest {
     }
 
     @Test
+    fun `helper session lists complete windows and partial Wayland discovery`() {
+        val x11 = backend("session")
+        try {
+            val pinned = x11.pin(123)
+            val windows = x11.windows(pinned)
+            assertEquals(AppWindowDiscovery.Complete, windows.discovery)
+            val window = windows.windows.single()
+            assertEquals("123", window.nativeId)
+            assertEquals("Fixture", window.title)
+            assertEquals(AccessibilityRect(0, 0, 100, 80), window.outerFrame)
+            assertEquals(1.0, window.scale)
+            assertEquals(listOf("native-window"), window.bindings)
+        } finally {
+            x11.close()
+        }
+        val wayland = backend("session-wayland")
+        try {
+            val pinned = wayland.pin(123)
+            val windows = wayland.windows(pinned)
+            assertEquals(AppWindowDiscovery.Partial, windows.discovery)
+            assertTrue(windows.notes.single().contains("partial"))
+        } finally {
+            wayland.close()
+        }
+    }
+
+    @Test
     fun `helper session decodes target exited errors`() {
         val backend = backend("session-target-exited")
         try {

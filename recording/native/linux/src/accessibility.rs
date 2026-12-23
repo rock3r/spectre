@@ -77,25 +77,25 @@ enum Target {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Rect {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
+pub(crate) struct Rect {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Window {
-    key: String,
-    title: Option<String>,
-    bounds: Rect,
-    bounds_space: &'static str,
+pub(crate) struct Window {
+    pub(crate) key: String,
+    pub(crate) title: Option<String>,
+    pub(crate) bounds: Rect,
+    pub(crate) bounds_space: &'static str,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Node {
+pub(crate) struct Node {
     key: String,
     parent_key: Option<String>,
     id: Option<String>,
@@ -110,26 +110,52 @@ struct Node {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Snapshot {
-    schema_version: u8,
-    source: &'static str,
-    captured_at: String,
-    windows: Vec<Window>,
-    nodes: Vec<Node>,
-    notes: Vec<String>,
+pub(crate) struct Snapshot {
+    pub(crate) schema_version: u8,
+    pub(crate) source: &'static str,
+    pub(crate) captured_at: String,
+    pub(crate) windows: Vec<Window>,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) notes: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
-struct Response {
+pub(crate) struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<u64>,
-    ok: bool,
+    pub(crate) ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pin: Option<PinReply>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) windows: Option<Vec<SessionWindow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) discovery: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) notes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Error>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionWindow {
+    pub(crate) index: usize,
+    pub(crate) native_id: Option<String>,
+    title: Option<String>,
+    pub(crate) outer_frame: Option<Rect>,
+    pub(crate) content_frame: Option<Rect>,
+    pub(crate) scale: Option<f64>,
+    pub(crate) display: Option<String>,
+    pub(crate) bounds_space: Option<&'static str>,
+    pub(crate) provider_state: Option<&'static str>,
+    pub(crate) bindings: Vec<&'static str>,
+}
+
+struct SessionState {
+    pinned: Option<(u32, u64)>,
+    x11: Option<crate::x11_window::X11ProcessWindowSession>,
 }
 
 #[derive(Debug, Serialize)]
@@ -187,7 +213,7 @@ pub fn serve_session() -> Result<()> {
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let mut stdout = std::io::stdout().lock();
-    let mut pinned: Option<(u32, u64)> = None;
+    let mut state = SessionState { pinned: None, x11: None };
     let mut line = String::new();
     loop {
         line.clear();
@@ -197,14 +223,14 @@ pub fn serve_session() -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let response = handle_session_line(line.trim_end(), &mut pinned);
+        let response = handle_session_line(line.trim_end(), &mut state);
         serde_json::to_writer(&mut stdout, &response)?;
         stdout.write_all(b"\n")?;
         stdout.flush()?;
     }
 }
 
-fn handle_session_line(line: &str, pinned: &mut Option<(u32, u64)>) -> Response {
+fn handle_session_line(line: &str, state: &mut SessionState) -> Response {
     let request: SessionRequest = match serde_json::from_str(line) {
         Ok(request) => request,
         Err(error) => {
@@ -212,8 +238,9 @@ fn handle_session_line(line: &str, pinned: &mut Option<(u32, u64)>) -> Response 
         }
     };
     match request.op.as_str() {
-        "pin" => session_pin(request, pinned),
-        "snapshot" => session_snapshot(request, pinned),
+        "pin" => session_pin(request, state),
+        "snapshot" => session_snapshot(request, state),
+        "windows" => session_windows(request, state),
         other => session_error(
             request.id,
             "unknown",
@@ -222,7 +249,7 @@ fn handle_session_line(line: &str, pinned: &mut Option<(u32, u64)>) -> Response 
     }
 }
 
-fn session_pin(request: SessionRequest, pinned: &mut Option<(u32, u64)>) -> Response {
+fn session_pin(request: SessionRequest, state: &mut SessionState) -> Response {
     let pid = match request.pid {
         Some(pid) if pid > 0 && pid <= i32::MAX as u32 => pid,
         _ => {
@@ -243,7 +270,8 @@ fn session_pin(request: SessionRequest, pinned: &mut Option<(u32, u64)>) -> Resp
             )
         }
     };
-    *pinned = Some((pid, start_ticks));
+    state.x11 = None;
+    state.pinned = Some((pid, start_ticks));
     Response {
         id: Some(request.id),
         ok: true,
@@ -252,13 +280,16 @@ fn session_pin(request: SessionRequest, pinned: &mut Option<(u32, u64)>) -> Resp
             pid,
             start_identity: start_ticks.to_string(),
         }),
+        windows: None,
+        discovery: None,
+        notes: None,
         error: None,
     }
 }
 
-fn session_snapshot(request: SessionRequest, pinned: &Option<(u32, u64)>) -> Response {
-    let (pid, expected_start) = match pinned {
-        Some(pinned) => *pinned,
+fn session_snapshot(request: SessionRequest, state: &SessionState) -> Response {
+    let (pid, expected_start) = match state.pinned {
+        Some(pinned) => pinned,
         None => {
             return session_error(
                 request.id,
@@ -293,6 +324,162 @@ fn session_snapshot(request: SessionRequest, pinned: &Option<(u32, u64)>) -> Res
     response
 }
 
+fn session_windows(request: SessionRequest, state: &mut SessionState) -> Response {
+    let (pid, expected_start) = match state.pinned {
+        Some(pinned) => pinned,
+        None => {
+            return session_error(
+                request.id,
+                "target-exited",
+                "process must be pinned before listing windows",
+            )
+        }
+    };
+    match read_start_ticks(pid) {
+        Some(ticks) if ticks == expected_start => {}
+        _ => {
+            return session_error(
+                request.id,
+                "target-exited",
+                &format!("pinned process {pid} exited or its pid was reused"),
+            )
+        }
+    }
+    if is_wayland_session() {
+        return wayland_windows(request.id, pid);
+    }
+    if state.x11.is_none() {
+        let display = std::env::var("DISPLAY").ok();
+        match crate::x11_window::X11ProcessWindowSession::open(display.as_deref(), pid) {
+            Ok(session) => state.x11 = Some(session),
+            Err(error) => {
+                return session_error(
+                    request.id,
+                    "unsupported-target",
+                    &format!("could not bind X11 windows: {error:#}"),
+                )
+            }
+        }
+    }
+    let display_name = std::env::var("DISPLAY").ok();
+    let refresh = match state.x11.as_mut() {
+        Some(session) => session.refresh(),
+        None => unreachable!("x11 session initialized above"),
+    };
+    match refresh {
+        Ok(windows) => {
+            let mapped =
+                windows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, window)| SessionWindow {
+                        index,
+                        native_id: Some(window.xid.to_string()),
+                        title: window.title,
+                        outer_frame: Some(Rect {
+                            x: window.x,
+                            y: window.y,
+                            width: window.width as i32,
+                            height: window.height as i32,
+                        }),
+                        content_frame: Some(Rect {
+                            x: window.x,
+                            y: window.y,
+                            width: window.width as i32,
+                            height: window.height as i32,
+                        }),
+                        scale: Some(1.0),
+                        display: display_name.clone(),
+                        bounds_space: Some("screen"),
+                        provider_state: None,
+                        bindings: vec!["native-window"],
+                    })
+                    .collect();
+            Response {
+                id: Some(request.id),
+                ok: true,
+                snapshot: None,
+                pin: None,
+                windows: Some(mapped),
+                discovery: Some("complete"),
+                notes: Some(Vec::new()),
+                error: None,
+            }
+        }
+        Err(error) => session_error(request.id, "unknown", &format!("{error:#}")),
+    }
+}
+
+fn wayland_windows(id: u64, pid: u32) -> Response {
+    let snapshot_request = Request {
+        target: Target::ProcessId { value: pid },
+        maximum_depth: 64,
+        maximum_node_count: 10_000,
+        timeout_ms: 2_000,
+        allow_accessibility_enable: false,
+    };
+    match capture_inner(&snapshot_request) {
+        Ok(snapshot) => wayland_windows_response(id, snapshot),
+        Err((code, message, _partial)) => {
+            session_error(id, code, &format!("could not discover AT-SPI windows: {message}"))
+        }
+    }
+}
+
+pub(crate) fn wayland_windows_response(id: u64, snapshot: Snapshot) -> Response {
+    let windows =
+        snapshot
+            .windows
+            .into_iter()
+            .enumerate()
+            .map(|(index, window)| SessionWindow {
+                index,
+                native_id: None,
+                title: window.title,
+                outer_frame: Some(window.bounds.clone()),
+                content_frame: Some(window.bounds),
+                scale: None,
+                display: None,
+                bounds_space: Some(match window.bounds_space {
+                    "window" => "window",
+                    _ => "screen",
+                }),
+                provider_state: None,
+                bindings: vec!["provider-frame"],
+            })
+            .collect();
+    Response {
+        id: Some(id),
+        ok: true,
+        snapshot: None,
+        pin: None,
+        windows: Some(windows),
+        discovery: Some("partial"),
+        notes: Some(vec![
+            "discovery is partial: Wayland exposes no compositor window list to ordinary \
+             clients; windows come from AT-SPI frames only"
+                .to_string(),
+        ]),
+        error: None,
+    }
+}
+
+fn is_wayland_session() -> bool {
+    if std::env::var("XDG_SESSION_TYPE")
+        .map(|value| value.eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let has_wayland_display = std::env::var("WAYLAND_DISPLAY")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
+    let explicitly_x11 = std::env::var("XDG_SESSION_TYPE")
+        .map(|value| value.eq_ignore_ascii_case("x11"))
+        .unwrap_or(false);
+    has_wayland_display && !explicitly_x11
+}
+
 fn read_start_ticks(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let close = stat.rfind(')')?;
@@ -306,6 +493,9 @@ fn session_error(id: u64, code: &'static str, message: &str) -> Response {
         ok: false,
         snapshot: None,
         pin: None,
+        windows: None,
+        discovery: None,
+        notes: None,
         error: Some(Error {
             code,
             message: message.to_string(),
@@ -350,6 +540,9 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             ok: true,
             snapshot: Some(snapshot),
             pin: None,
+            windows: None,
+            discovery: None,
+            notes: None,
             error: None,
         },
         Err((code, message, partial)) => Response {
@@ -357,6 +550,9 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             ok: false,
             snapshot: None,
             pin: None,
+            windows: None,
+            discovery: None,
+            notes: None,
             error: Some(Error {
                 code,
                 message,
@@ -3641,11 +3837,17 @@ mod tests {
                 timeout_ms: Some(100),
                 allow_accessibility_enable: false,
             },
-            &None,
+            &SessionState {
+                pinned: None,
+                x11: None,
+            },
         );
         assert_eq!(without_pin.error.unwrap().code, "target-exited");
 
-        let changed_pin = Some((std::process::id(), 0));
+        let changed_pin = SessionState {
+            pinned: Some((std::process::id(), 0)),
+            x11: None,
+        };
         let changed = session_snapshot(
             SessionRequest {
                 id: 5,
@@ -3664,7 +3866,10 @@ mod tests {
     #[test]
     fn session_pin_returns_start_identity_for_current_process() {
         let pid = std::process::id();
-        let mut pinned = None;
+        let mut state = SessionState {
+            pinned: None,
+            x11: None,
+        };
         let response = session_pin(
             SessionRequest {
                 id: 1,
@@ -3675,13 +3880,16 @@ mod tests {
                 timeout_ms: None,
                 allow_accessibility_enable: false,
             },
-            &mut pinned,
+            &mut state,
         );
         assert!(response.ok);
         let pin = response.pin.unwrap();
         assert_eq!(pin.pid, pid);
         assert!(!pin.start_identity.is_empty());
-        assert_eq!(pinned, Some((pid, pin.start_identity.parse().unwrap())));
+        assert_eq!(
+            state.pinned,
+            Some((pid, pin.start_identity.parse().unwrap()))
+        );
     }
 
 }

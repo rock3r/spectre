@@ -214,7 +214,17 @@ internal constructor(
         when (request) {
             is DaemonRequest.Windows ->
                 invoke(request.sessionId) { automator ->
-                    DaemonResponse.Windows(request.sessionId, automator.windows())
+                    if (automator is AppSessionAutomator) {
+                        val list = automator.appWindows()
+                        DaemonResponse.AppWindows(
+                            sessionId = request.sessionId,
+                            discovery = list.discovery,
+                            windows = list.windows,
+                            notes = list.notes,
+                        )
+                    } else {
+                        DaemonResponse.Windows(request.sessionId, automator.windows())
+                    }
                 }
             is DaemonRequest.AllNodes ->
                 invokeWithSession(request.sessionId) { session, automator ->
@@ -564,6 +574,12 @@ internal constructor(
             operation(session, session.automator)
         } catch (exception: AppSessionException) {
             appSessionError(exception)
+        } catch (exception: AppSessionBackendException) {
+            DaemonResponse.Error(
+                code = DaemonErrorCode.OperationFailed,
+                message = "${exception.wireCode}: ${exception.message}",
+                category = exception.wireCode,
+            )
         } catch (exception: IOException) {
             DaemonResponse.Error(
                 code = DaemonErrorCode.OperationFailed,

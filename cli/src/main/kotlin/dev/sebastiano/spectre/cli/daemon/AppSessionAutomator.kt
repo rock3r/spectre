@@ -120,6 +120,11 @@ internal class AppSessionAutomator(
         data class Failed(val message: String) : WindowChoice
     }
 
+    fun appWindows(): AppSessionWindowList {
+        if (closed.get()) throw IOException("app session is detached")
+        return backend.windows(pinnedProcess)
+    }
+
     private fun selectWindow(
         snapshot: AccessibilitySnapshot,
         request: DaemonRequest.AccessibilityTree,

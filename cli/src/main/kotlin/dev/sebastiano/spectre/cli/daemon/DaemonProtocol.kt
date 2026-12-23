@@ -584,6 +584,15 @@ public sealed interface DaemonResponse {
         DaemonResponse
 
     @Serializable
+    @SerialName("appWindows")
+    public data class AppWindows(
+        public val sessionId: String,
+        public val discovery: AppWindowDiscovery,
+        public val windows: List<AppWindowSummary>,
+        public val notes: List<String> = emptyList(),
+    ) : DaemonResponse
+
+    @Serializable
     @SerialName("completed")
     public data class Completed(public val sessionId: String) : DaemonResponse
 
@@ -684,6 +693,27 @@ public sealed interface DaemonResponse {
         public val category: String? = null,
     ) : DaemonResponse
 }
+
+@Serializable
+public enum class AppWindowDiscovery {
+    @SerialName("complete") Complete,
+    @SerialName("partial") Partial,
+}
+
+/** One window of an app-session process, with whatever bindings the platform helper proved. */
+@Serializable
+public data class AppWindowSummary(
+    public val index: Int,
+    public val nativeId: String? = null,
+    public val title: String? = null,
+    public val outerFrame: AccessibilityRect? = null,
+    public val contentFrame: AccessibilityRect? = null,
+    public val scale: Double? = null,
+    public val display: String? = null,
+    public val boundsSpace: String? = null,
+    public val providerState: String? = null,
+    public val bindings: List<String> = emptyList(),
+)
 
 @Serializable
 public data class DaemonSessionSummary(
