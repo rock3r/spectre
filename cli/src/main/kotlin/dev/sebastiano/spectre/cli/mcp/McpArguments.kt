@@ -28,6 +28,7 @@ private val MCP_ARGUMENT_NAMES: Map<String, Set<String>> =
         "windows" to setOf("session_id"),
         "tree" to setOf("session_id"),
         "find" to setOf("session_id", "test_tag", "id", "role", "name", "state", "window"),
+        "act" to setOf("session_id", "ref", "action", "value"),
         "find_text" to setOf("session_id", "text", "exact"),
         "wait_for_node" to setOf("session_id", "tag", "text", "timeout_ms"),
         "wait_until_gone" to setOf("session_id", "tag", "text", "timeout_ms"),

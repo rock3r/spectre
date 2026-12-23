@@ -3,10 +3,16 @@ package dev.sebastiano.spectre.cli
 import dev.sebastiano.spectre.cli.daemon.AccessibilityNode
 import dev.sebastiano.spectre.cli.daemon.AccessibilityRect
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
+import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshotResponse
+import dev.sebastiano.spectre.cli.daemon.AccessibilityWindow
 import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
 import dev.sebastiano.spectre.cli.daemon.AppWindowSummary
+import dev.sebastiano.spectre.cli.daemon.BoundsSpace
 import dev.sebastiano.spectre.cli.daemon.DaemonRequest
 import dev.sebastiano.spectre.cli.daemon.DaemonResponse
+import dev.sebastiano.spectre.cli.daemon.DaemonSessionRegistry
+import dev.sebastiano.spectre.cli.daemon.FakeAppSessionBackend
+import dev.sebastiano.spectre.cli.daemon.TestDaemonSessionAutomator
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -40,6 +46,78 @@ class AppSessionCliTest {
                 "\"sessionInfo\":null}\n",
             output.toString(),
         )
+    }
+
+    @Test
+    fun `find then act round trip uses the returned opaque ref`() {
+        val backend =
+            FakeAppSessionBackend(
+                snapshotAction = { _, _, _, _, _ ->
+                    AccessibilitySnapshotResponse.Success(
+                        AccessibilitySnapshot(
+                            2,
+                            "os-accessibility",
+                            "now",
+                            listOf(
+                                AccessibilityWindow(
+                                    "w0",
+                                    "Fixture",
+                                    AccessibilityRect(0, 0, 100, 100),
+                                    BoundsSpace.Screen,
+                                )
+                            ),
+                            listOf(
+                                AccessibilityNode(
+                                    "w0/opener",
+                                    null,
+                                    "opener",
+                                    "AXButton",
+                                    "button",
+                                    "Open",
+                                    listOf("enabled"),
+                                    null,
+                                    AccessibilityRect(0, 0, 10, 10),
+                                    true,
+                                )
+                            ),
+                        )
+                    )
+                }
+            )
+        val registry =
+            DaemonSessionRegistry(
+                hotReloadSessionFactory = { null },
+                attachAutomator = { TestDaemonSessionAutomator() },
+                appSessionBackendFactory = { backend },
+            )
+        val cli = SpectreCli(request = registry::handle, output = StringBuilder())
+        val findOutput = StringBuilder()
+        val findCli =
+            SpectreCli(
+                request = registry::handle,
+                output = findOutput,
+            )
+        assertEquals(0, cli.run(listOf("open", "--pid", "44")))
+        assertEquals(
+            0,
+            findCli.run(listOf("find", "app-44-1", "--id", "opener", "--json")),
+        )
+        val findBody = Json.parseToJsonElement(findOutput.toString().trim()).jsonObject
+        val node =
+            (findBody.getValue("nodes") as kotlinx.serialization.json.JsonArray)[0]
+                as kotlinx.serialization.json.JsonObject
+        val ref = node.getValue("ref").jsonPrimitive.content
+
+        val actOutput = StringBuilder()
+        val actCli = SpectreCli(request = registry::handle, output = actOutput)
+        assertEquals(
+            0,
+            actCli.run(listOf("act", "app-44-1", ref, "press", "--json")),
+        )
+        val acted = Json.parseToJsonElement(actOutput.toString().trim()).jsonObject
+        assertEquals("accessibility-action", acted.getValue("mechanism").jsonPrimitive.content)
+        assertEquals("complete", acted.getValue("submission").jsonPrimitive.content)
+        assertEquals("not-checked", acted.getValue("effect").jsonPrimitive.content)
     }
 
     @Test

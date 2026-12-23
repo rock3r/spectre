@@ -280,6 +280,7 @@ private class RootCommand(
             WaitUntilGoneCommand(request, output),
             WaitForVisualIdleCommand(request, output),
             WaitCommand(request, output),
+            ActCommand(request, output),
             ClickCommand(request, output),
             DoubleClickCommand(request, output),
             LongClickCommand(request, output),
@@ -763,6 +764,67 @@ private data class RecordingStatusJson(
     val path: String? = null,
     val captureDirectory: String? = null,
 )
+
+private val APP_ACTIONS: Set<String> =
+    setOf(
+        "press",
+        "toggle",
+        "focus",
+        "set-value",
+        "expand",
+        "collapse",
+        "increment",
+        "decrement",
+        "scroll-into-view",
+        "show-menu",
+    )
+
+private class ActCommand(
+    private val request: (DaemonRequest) -> DaemonResponse,
+    private val output: Appendable,
+) : CliktCommand(name = "act") {
+    private val sessionId: String by argument()
+    private val ref: String by argument()
+    private val action: String by argument()
+    private val value: String? by argument().optional()
+    private val json: Boolean by option("--json").flag(default = false)
+
+    override fun run() {
+        if (action !in APP_ACTIONS) {
+            throw CliktError(
+                "unknown action '$action'; expected one of ${APP_ACTIONS.joinToString()}"
+            )
+        }
+        val acted =
+            when (val response = request(DaemonRequest.Act(sessionId, ref, action, value))) {
+                is DaemonResponse.Acted -> response
+                is DaemonResponse.Error -> throw DaemonCommandException(response)
+                else -> error("Daemon returned an unexpected response to act")
+            }
+        if (json) {
+            output.append(CLI_JSON.encodeToString(acted.toJson(sessionId)))
+        } else {
+            val sideEffects =
+                acted.sideEffects.joinToString(",") { effect ->
+                    if (effect.detail == null) effect.kind else "${effect.kind}=${effect.detail}"
+                }
+            output.append(
+                "mechanism=${acted.mechanism} submission=${acted.submission} " +
+                    "effect=${acted.effect} sideEffects=[$sideEffects]"
+            )
+        }
+        output.appendLine()
+    }
+
+    private fun DaemonResponse.Acted.toJson(sessionId: String) =
+        ActJson(
+            id = sessionId,
+            mechanism = mechanism,
+            submission = submission,
+            effect = effect,
+            sideEffects = sideEffects,
+        )
+}
 
 @OptIn(ExperimentalSpectreAgentApi::class)
 private class ClickCommand(
@@ -1661,6 +1723,16 @@ private data class DetachJson(
     val capturePaths: List<String> = emptyList(),
     val pruneCommand: String? = null,
     val skillHint: String? = null,
+)
+
+@Serializable
+private data class ActJson(
+    val version: Int = JSON_VERSION,
+    val id: String,
+    val mechanism: String,
+    val submission: String,
+    val effect: String,
+    val sideEffects: List<DaemonResponse.ActionSideEffectResult> = emptyList(),
 )
 
 @Serializable private data class CompletionJson(val version: Int = JSON_VERSION, val id: String)

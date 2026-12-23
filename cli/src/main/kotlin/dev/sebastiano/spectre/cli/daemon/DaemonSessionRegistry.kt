@@ -94,6 +94,13 @@ internal constructor(
                         "findAppNode is only available for app sessions",
                         category = AppSessionErrorCode.UnsupportedForSession.wireName,
                     )
+            is DaemonRequest.Act ->
+                appSessions.act(request)
+                    ?: DaemonResponse.Error(
+                        DaemonErrorCode.UnsupportedForSession,
+                        "act is only available for app sessions",
+                        category = AppSessionErrorCode.UnsupportedForSession.wireName,
+                    )
             is DaemonRequest.AccessibilityTree ->
                 appSessions.accessibilityTree(request) ?: attachedAccessibility.handle(request)
             is DaemonRequest.Capture -> handleCapture(request)
@@ -143,6 +150,7 @@ internal constructor(
             is DaemonRequest.Open -> error("open must use handleOpen() outside the monitor")
             is DaemonRequest.FindAppNode ->
                 error("find app node must use appSessions.findNodes() outside the monitor")
+            is DaemonRequest.Act -> error("act must use appSessions.act() outside the monitor")
             is DaemonRequest.Detach -> error("detach must use handleDetachOutsideLock")
             DaemonRequest.ListSessions ->
                 DaemonResponse.Sessions(

@@ -106,6 +106,7 @@ class SpectreMcpServerTest {
                 "tree",
                 "accessibility_tree",
                 "find",
+                "act",
                 "find_text",
                 "wait_for_node",
                 "wait_until_gone",

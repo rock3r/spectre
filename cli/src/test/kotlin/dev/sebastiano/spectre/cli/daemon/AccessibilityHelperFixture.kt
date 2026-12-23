@@ -80,8 +80,69 @@ object AccessibilityHelperFixture {
                             )
                         else sessionWindowsResponse(id, discovery = "complete"),
                     )
+                "act" -> {
+                    val response = sessionActResponse(id, request)
+                    if (response == null) return
+                    writeLine(writer, response)
+                }
                 else -> error("unexpected session op")
             }
+        }
+    }
+
+    private fun sessionActResponse(id: Long, request: JsonObject): JsonObject? {
+        val nodeKey = request.getValue("nodeKey").jsonPrimitive.content
+        val action = request.getValue("action").jsonPrimitive.content
+        if ("unknown-crash" in nodeKey) return null
+        if ("stale-ref" in nodeKey) {
+            return sessionErrorResponse(id, "stale-ref", "snapshot was evicted")
+        }
+        if ("stale-node" in nodeKey) {
+            return sessionErrorResponse(id, "stale-node", "element is defunct")
+        }
+        if ("stuck" in nodeKey) {
+            TimeUnit.SECONDS.sleep(30)
+        }
+        val submission: String
+        val effect: String
+        val sideEffects = mutableListOf<JsonObject>()
+        when {
+            "none" in nodeKey -> {
+                submission = "none"
+                effect = "not-checked"
+            }
+            "partial" in nodeKey -> {
+                submission = "partial"
+                effect = "not-observed"
+            }
+            action == "press" -> {
+                submission = "complete"
+                effect = "not-checked"
+            }
+            else -> {
+                submission = "complete"
+                effect = "observed"
+            }
+        }
+        if ("side-effects" in nodeKey) {
+            sideEffects += buildJsonObject { put("kind", "activation") }
+            sideEffects += buildJsonObject { put("kind", "focus-change") }
+            sideEffects += buildJsonObject {
+                put("kind", "cleanup-failed")
+                put("detail", "cleanup broke")
+            }
+        }
+        return buildJsonObject {
+            put("id", id)
+            put("ok", true)
+            put(
+                "outcome",
+                buildJsonObject {
+                    put("submission", submission)
+                    put("effect", effect)
+                    put("sideEffects", kotlinx.serialization.json.JsonArray(sideEffects))
+                },
+            )
         }
     }
 

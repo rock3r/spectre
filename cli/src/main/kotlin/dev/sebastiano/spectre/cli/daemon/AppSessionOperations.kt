@@ -118,6 +118,51 @@ internal class AppSessionOperations(
         }
     }
 
+    fun act(request: DaemonRequest.Act): DaemonResponse? {
+        val session = synchronized(lock) { sessionsById[request.sessionId] } ?: return null
+        val automator = session.automator as? AppSessionAutomator ?: return null
+        return try {
+            when (val result = automator.act(request)) {
+                is AppSessionAutomator.ActResult.Outcome -> {
+                    val outcome = result.outcome
+                    DaemonResponse.Acted(
+                        sessionId = request.sessionId,
+                        submission = outcome.submission.wireName,
+                        effect = outcome.effect.wireName,
+                        sideEffects =
+                            outcome.sideEffects.map { effect ->
+                                when (effect) {
+                                    dev.sebastiano.spectre.core.app.ActionSideEffect.Activation ->
+                                        DaemonResponse.ActionSideEffectResult("activation")
+                                    dev.sebastiano.spectre.core.app.ActionSideEffect.FocusChange ->
+                                        DaemonResponse.ActionSideEffectResult("focus-change")
+                                    is dev.sebastiano.spectre.core.app.ActionSideEffect.CleanupFailed ->
+                                        DaemonResponse.ActionSideEffectResult(
+                                            "cleanup-failed",
+                                            effect.detail,
+                                        )
+                                }
+                            },
+                    )
+                }
+                is AppSessionAutomator.ActResult.Error -> result.response
+            }
+        } catch (exception: AppSessionException) {
+            appSessionError(exception)
+        } catch (exception: AppSessionBackendException) {
+            DaemonResponse.Error(
+                DaemonErrorCode.OperationFailed,
+                "${exception.wireCode}: ${exception.message}",
+                category = exception.wireCode,
+            )
+        } catch (exception: IOException) {
+            DaemonResponse.Error(
+                DaemonErrorCode.OperationFailed,
+                exception.message ?: "app session act failed",
+            )
+        }
+    }
+
     fun windows(request: DaemonRequest.Windows): DaemonResponse? {
         val session = synchronized(lock) { sessionsById[request.sessionId] } ?: return null
         val automator = session.automator as? AppSessionAutomator ?: return null

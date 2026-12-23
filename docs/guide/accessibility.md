@@ -119,3 +119,16 @@ Native macOS, Windows, and Linux readers are tracked as **Not yet CI-executed** 
 [capability matrix](capability-matrix.md). The per-OS AccessKit release-smoke scenarios are hard
 pre-tag checks, but they are not CI evidence. Keep that state until an independent workflow has
 actually executed each native cell.
+
+## App-session selectors and references
+
+App-session `find` uses `--id` (the platform id, not a Compose testTag), `--role`, `--name`,
+`--state`, and `--window`. Every match is returned; repeated platform ids are expected (Rune
+reuses ids such as `opener`). `tree` and `find` include a snapshot-local display `key` and an
+opaque `ref`; `act` takes a `ref`, never a bare key, so two clients that read the same key in
+different snapshots act on their own live element. A `ref` expires on eviction, detach or helper
+restart (`stale-ref`), and a defunct element fails with `stale-node`.
+
+A provider can reuse an identity for a new element (Rune derives ids from element paths), and
+Spectre reports that limit rather than claiming to detect it. Cross-snapshot stale detection is
+follow-up work (#675).

@@ -2,6 +2,9 @@ package dev.sebastiano.spectre.cli.daemon
 
 import dev.sebastiano.spectre.cli.daemon.DaemonErrorCode.OperationFailed
 import dev.sebastiano.spectre.cli.daemon.DaemonErrorCode.UnsupportedForSession
+import dev.sebastiano.spectre.core.app.ActionEffect
+import dev.sebastiano.spectre.core.app.ActionOutcome
+import dev.sebastiano.spectre.core.app.ActionSubmission
 import dev.sebastiano.spectre.core.app.AppSessionErrorCode
 import dev.sebastiano.spectre.core.app.PinnedProcess
 import java.util.concurrent.CountDownLatch
@@ -385,6 +388,10 @@ internal class FakeAppSessionBackend(
             notes = emptyList(),
         )
     },
+    private val actAction: (Long, String, String, String?, Long) -> ActionOutcome =
+        { _, _, _, _, _ ->
+            ActionOutcome(ActionSubmission.Complete, ActionEffect.NotChecked)
+        },
     private val closeAction: () -> Unit = {},
 ) : AppSessionBackend {
     var pinnedProcess: PinnedProcess? = null
@@ -433,6 +440,14 @@ internal class FakeAppSessionBackend(
         pinnedProcess = pinned
         return windowsAction(pinned, allowAccessibilityEnable)
     }
+
+    override fun act(
+        snapshotId: Long,
+        nodeKey: String,
+        action: String,
+        value: String?,
+        timeoutMs: Long,
+    ): ActionOutcome = actAction(snapshotId, nodeKey, action, value, timeoutMs)
 
     override fun close() {
         closeCount += 1
