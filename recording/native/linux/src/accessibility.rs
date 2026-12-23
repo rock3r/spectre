@@ -9,6 +9,7 @@ use dbus::arg::{RefArg, Variant};
 use dbus::blocking::{Connection, Proxy, SyncConnection};
 use dbus::{Message, MessageType};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
@@ -129,6 +130,8 @@ pub(crate) struct Response {
     #[serde(rename = "snapshotId", skip_serializing_if = "Option::is_none")]
     snapshot_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<ActionOutcomeReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pin: Option<PinReply>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) windows: Option<Vec<SessionWindow>>,
@@ -161,6 +164,7 @@ struct SessionState {
     x11: Option<crate::x11_window::X11ProcessWindowSession>,
     next_snapshot_id: u64,
     retained_snapshots: Vec<u64>,
+    retained_elements: HashMap<u64, HashMap<String, Address>>,
 }
 
 fn new_session_state() -> SessionState {
@@ -174,6 +178,7 @@ fn new_session_state() -> SessionState {
         x11: None,
         next_snapshot_id: base,
         retained_snapshots: Vec::new(),
+        retained_elements: HashMap::new(),
     }
 }
 
@@ -183,10 +188,26 @@ impl SessionState {
         self.next_snapshot_id = self.next_snapshot_id.wrapping_add(1).max(1);
         self.retained_snapshots.push(snapshot_id);
         while self.retained_snapshots.len() > 4 {
-            self.retained_snapshots.remove(0);
+            let evicted = self.retained_snapshots.remove(0);
+            self.retained_elements.remove(&evicted);
         }
         snapshot_id
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionOutcomeReply {
+    submission: &'static str,
+    effect: &'static str,
+    side_effects: Vec<ActionSideEffectReply>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionSideEffectReply {
+    kind: &'static str,
+    detail: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +232,14 @@ struct SessionRequest {
     timeout_ms: Option<u64>,
     #[serde(default)]
     allow_accessibility_enable: bool,
+    #[serde(default)]
+    snapshot_id: Option<u64>,
+    #[serde(default)]
+    node_key: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    value: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -226,6 +255,40 @@ struct Error {
 struct Address {
     bus: String,
     path: dbus::Path<'static>,
+}
+
+thread_local! {
+    static CAPTURE_ADDRESS_STACK: RefCell<Vec<Address>> = RefCell::new(Vec::new());
+    static CAPTURED_ELEMENTS: RefCell<HashMap<String, Address>> = RefCell::new(HashMap::new());
+}
+
+fn clear_captured_elements() {
+    CAPTURE_ADDRESS_STACK.with(|stack| stack.borrow_mut().clear());
+    CAPTURED_ELEMENTS.with(|map| map.borrow_mut().clear());
+}
+
+fn take_captured_elements() -> HashMap<String, Address> {
+    CAPTURED_ELEMENTS.with(|map| std::mem::take(&mut *map.borrow_mut()))
+}
+
+fn record_element_key(key: &str) {
+    CAPTURE_ADDRESS_STACK.with(|stack| {
+        if let Some(address) = stack.borrow().last() {
+            CAPTURED_ELEMENTS.with(|map| {
+                map.borrow_mut().insert(key.to_string(), address.clone());
+            });
+        }
+    });
+}
+
+fn push_address(address: &Address) {
+    CAPTURE_ADDRESS_STACK.with(|stack| stack.borrow_mut().push(address.clone()));
+}
+
+fn pop_address() {
+    CAPTURE_ADDRESS_STACK.with(|stack| {
+        stack.borrow_mut().pop();
+    });
 }
 
 pub fn serve() -> Result<()> {
@@ -272,6 +335,7 @@ fn handle_session_line(line: &str, state: &mut SessionState) -> Response {
         "pin" => session_pin(request, state),
         "snapshot" => session_snapshot(request, state),
         "windows" => session_windows(request, state),
+        "act" => session_act(request, state),
         other => session_error(
             request.id,
             "unknown",
@@ -302,6 +366,8 @@ fn session_pin(request: SessionRequest, state: &mut SessionState) -> Response {
         }
     };
     state.x11 = None;
+    state.retained_elements.clear();
+    state.retained_snapshots.clear();
     state.pinned = Some((pid, start_ticks));
     Response {
         id: Some(request.id),
@@ -315,6 +381,7 @@ fn session_pin(request: SessionRequest, state: &mut SessionState) -> Response {
         windows: None,
         discovery: None,
         notes: None,
+        outcome: None,
         error: None,
     }
 }
@@ -354,7 +421,9 @@ fn session_snapshot(request: SessionRequest, state: &mut SessionState) -> Respon
     let mut response = capture(snapshot_request);
     response.id = Some(request.id);
     if response.ok {
-        response.snapshot_id = Some(state.allocate_snapshot_id());
+        let snapshot_id = state.allocate_snapshot_id();
+        state.retained_elements.insert(snapshot_id, take_captured_elements());
+        response.snapshot_id = Some(snapshot_id);
     }
     response
 }
@@ -436,6 +505,7 @@ fn session_windows(request: SessionRequest, state: &mut SessionState) -> Respons
                 ok: true,
                 snapshot: None,
                 snapshot_id: None,
+                outcome: None,
                 pin: None,
                 windows: Some(mapped),
                 discovery: Some("complete"),
@@ -557,6 +627,7 @@ pub(crate) fn wayland_windows_response(id: u64, windows: Vec<Window>) -> Respons
         ok: true,
         snapshot: None,
         snapshot_id: None,
+        outcome: None,
         pin: None,
         windows: Some(mapped),
         discovery: Some("partial"),
@@ -585,6 +656,431 @@ fn is_wayland_session() -> bool {
     has_wayland_display && !explicitly_x11
 }
 
+fn session_act(request: SessionRequest, state: &SessionState) -> Response {
+    let id = request.id;
+    let (pid, expected_start) = match state.pinned {
+        Some(pinned) => pinned,
+        None => {
+            return session_error(id, "target-exited", "process must be pinned before acting")
+        }
+    };
+    match read_start_ticks(pid) {
+        Some(ticks) if ticks == expected_start => {}
+        _ => {
+            return session_error(
+                id,
+                "target-exited",
+                &format!("pinned process {pid} exited or its pid was reused"),
+            )
+        }
+    }
+    let Some(snapshot_id) = request.snapshot_id else {
+        return session_error(id, "invalid-request", "act requires snapshotId");
+    };
+    let Some(node_key) = request.node_key.as_deref() else {
+        return session_error(id, "invalid-request", "act requires nodeKey");
+    };
+    let Some(action) = request.action.as_deref() else {
+        return session_error(id, "invalid-request", "act requires action");
+    };
+    let Some(address) = state
+        .retained_elements
+        .get(&snapshot_id)
+        .and_then(|nodes| nodes.get(node_key))
+        .cloned()
+    else {
+        if state.retained_elements.contains_key(&snapshot_id) {
+            return session_error(id, "stale-node", "the snapshot no longer has that node");
+        }
+        return session_error(
+            id,
+            "stale-ref",
+            "the snapshot was evicted, detached or replaced by a helper restart",
+        );
+    };
+    let timeout_ms = request.timeout_ms.unwrap_or(0);
+    if timeout_ms == 0 {
+        return session_error(id, "invalid-request", "act timeoutMs must be positive");
+    }
+    let deadline = Instant::now()
+        + Duration::from_millis(timeout_ms.min(u32::MAX as u64));
+    match perform_atspi_action(&address, action, request.value.as_deref(), deadline) {
+        Ok(outcome) => Response {
+            id: Some(id),
+            ok: true,
+            snapshot: None,
+            snapshot_id: None,
+            outcome: Some(outcome),
+            pin: None,
+            windows: None,
+            discovery: None,
+            notes: None,
+            error: None,
+        },
+        Err((code, message)) => session_error(id, code, &message),
+    }
+}
+
+fn action_outcome(
+    submission: &'static str,
+    effect: &'static str,
+) -> ActionOutcomeReply {
+    ActionOutcomeReply {
+        submission,
+        effect,
+        side_effects: Vec::new(),
+    }
+}
+
+fn is_dbus_timeout(error: &dbus::Error) -> bool {
+    is_dbus_timeout_error(error)
+        || error
+            .message()
+            .map(|m| m.to_ascii_lowercase().contains("timed out"))
+            .unwrap_or(false)
+}
+
+fn is_defunct_error(error: &dbus::Error) -> bool {
+    matches!(
+        error.name(),
+        Some("org.freedesktop.DBus.Error.UnknownObject")
+            | Some("org.freedesktop.DBus.Error.ServiceUnknown")
+    )
+}
+
+fn is_unsupported_error(error: &dbus::Error) -> bool {
+    matches!(
+        error.name(),
+        Some("org.freedesktop.DBus.Error.UnknownMethod")
+            | Some("org.freedesktop.DBus.Error.UnknownInterface")
+            | Some("org.freedesktop.DBus.Error.UnknownProperty")
+            | Some("org.freedesktop.DBus.Error.NotSupported")
+            | Some("org.freedesktop.DBus.Error.InvalidArgs")
+    )
+}
+
+fn perform_atspi_action(
+    address: &Address,
+    action: &str,
+    value: Option<&str>,
+    deadline: Instant,
+) -> std::result::Result<ActionOutcomeReply, (&'static str, String)> {
+    let session = Connection::new_session().map_err(|e| {
+        if is_dbus_timeout(&e) {
+            ("timeout", e.to_string())
+        } else {
+            ("no-accessibility-tree", format!("could not connect to session bus: {e}"))
+        }
+    })?;
+    if Instant::now() >= deadline {
+        return Ok(action_outcome("unknown", "not-checked"));
+    }
+    let status_proxy = session.with_proxy("org.a11y.Bus", "/org/a11y/bus", remaining(deadline));
+    let bus_address: Option<String> =
+        status_proxy.method_call::<(String,), _, _, _>("org.a11y.Bus", "GetAddress", ())
+            .ok()
+            .map(|(address,)| address);
+    let Some(bus_address) = bus_address else {
+        return Ok(action_outcome("unknown", "not-checked"));
+    };
+    let bus = match SyncConnection::new_address(&bus_address) {
+        Ok(bus) => Arc::new(bus),
+        Err(e) => {
+            return Err((
+                "no-accessibility-tree",
+                format!("could not connect to accessibility bus: {e}"),
+            ))
+        }
+    };
+    let proxy = bus.with_proxy(&address.bus, address.path.clone(), remaining(deadline));
+    let interfaces = property_or_empty::<Vec<String>>(
+        &proxy,
+        "org.a11y.atspi.Accessible",
+        "Interfaces",
+    );
+    let before = if action == "toggle"
+        || action == "increment"
+        || action == "decrement"
+        || action == "set-value"
+        || action == "expand"
+        || action == "collapse"
+    {
+        read_node(&bus, address, deadline).ok()
+    } else {
+        None
+    };
+    let dispatch: std::result::Result<bool, dbus::Error> = match action {
+        "focus" => {
+            if interfaces.iter().any(|i| i == "org.a11y.atspi.Component") {
+                proxy
+                    .method_call::<(bool,), _, _, _>("org.a11y.atspi.Component", "GrabFocus", ())
+                    .map(|(v,)| v)
+            } else {
+                return Ok(action_outcome("none", "not-checked"));
+            }
+        }
+        "set-value" => {
+            let Some(text) = value else {
+                return Err(("invalid-request", "set-value requires a value".into()));
+            };
+            if interfaces.iter().any(|i| i == "org.a11y.atspi.EditableText") {
+                proxy
+                    .method_call::<(bool,), _, _, _>(
+                        "org.a11y.atspi.EditableText",
+                        "SetTextContents",
+                        (text,),
+                    )
+                    .map(|(v,)| v)
+            } else if interfaces.iter().any(|i| i == "org.a11y.atspi.Value") {
+                let parsed: f64 = text
+                    .parse()
+                    .map_err(|_| ("invalid-request", "set-value needs a numeric value".to_string()))?;
+                set_property_sync(&proxy, "org.a11y.atspi.Value", "CurrentValue", parsed)
+                    .map(|()| true)
+            } else {
+                return Ok(action_outcome("none", "not-checked"));
+            }
+        }
+        "increment" | "decrement" => {
+            if !interfaces.iter().any(|i| i == "org.a11y.atspi.Value") {
+                return Ok(action_outcome("none", "not-checked"));
+            }
+            let current: f64 =
+                property_or_default::<f64>(&proxy, "org.a11y.atspi.Value", "CurrentValue")
+                    .unwrap_or(0.0);
+            let minimum: f64 =
+                property_or_default::<f64>(&proxy, "org.a11y.atspi.Value", "MinimumValue")
+                    .unwrap_or(current);
+            let maximum: f64 =
+                property_or_default::<f64>(&proxy, "org.a11y.atspi.Value", "MaximumValue")
+                    .unwrap_or(current);
+            let step: f64 =
+                property_or_default::<f64>(&proxy, "org.a11y.atspi.Value", "MinimumIncrement")
+                    .filter(|v| *v > 0.0)
+                    .unwrap_or(1.0);
+            let next = if action == "increment" {
+                (current + step).min(maximum)
+            } else {
+                (current - step).max(minimum)
+            };
+            set_property_sync(&proxy, "org.a11y.atspi.Value", "CurrentValue", next)
+                .map(|()| true)
+        }
+        _ => {
+            let names = atspi_action_names(&proxy);
+            let Some(index) = choose_action_index(action, &names) else {
+                if action == "expand"
+                    && before
+                        .as_ref()
+                        .map(|node| node.states.iter().any(|s| s == "expanded"))
+                        .unwrap_or(false)
+                {
+                    return Ok(action_outcome("none", "observed"));
+                }
+                if action == "collapse"
+                    && before
+                        .as_ref()
+                        .map(|node| !node.states.iter().any(|s| s == "expanded"))
+                        .unwrap_or(false)
+                {
+                    return Ok(action_outcome("none", "observed"));
+                }
+                return Ok(action_outcome("none", "not-checked"));
+            };
+            proxy
+                .method_call::<(bool,), _, _, _>(
+                    "org.a11y.atspi.Action",
+                    "DoAction",
+                    (index as i32,),
+                )
+                .map(|(v,)| v)
+        }
+    };
+    let submitted = match dispatch {
+        Ok(accepted) => {
+            if accepted {
+                "complete"
+            } else {
+                "none"
+            }
+        }
+        Err(error) if is_dbus_timeout(&error) || Instant::now() >= deadline => {
+            return Ok(action_outcome("unknown", "not-checked"));
+        }
+        Err(error) if is_defunct_error(&error) => {
+            return Err(("stale-node", "the retained element is defunct".into()));
+        }
+        Err(error) if is_unsupported_error(&error) => {
+            return Ok(action_outcome("none", "not-checked"));
+        }
+        Err(error) => return Err(("unknown", format!("accessibility action failed: {error}"))),
+    };
+    if submitted == "none" {
+        return Ok(action_outcome("none", "not-checked"));
+    }
+    let effect = match action {
+        "toggle" | "focus" | "set-value" | "increment" | "decrement" | "expand" | "collapse" => {
+            postcondition_effect(&bus, address, action, value, before.as_ref(), deadline)
+        }
+        _ => "not-checked",
+    };
+    Ok(action_outcome(submitted, effect))
+}
+
+fn postcondition_effect(
+    bus: &Arc<SyncConnection>,
+    address: &Address,
+    action: &str,
+    value: Option<&str>,
+    before: Option<&NodeData>,
+    deadline: Instant,
+) -> &'static str {
+    let after = match read_node(bus, address, deadline) {
+        Ok(node) => node,
+        Err(_) => return "not-checked",
+    };
+    match action {
+        "toggle" => {
+            let before_checked = before
+                .map(|n| n.states.iter().any(|s| s == "checked"))
+                .unwrap_or(false);
+            let after_checked = after.states.iter().any(|s| s == "checked");
+            if before_checked != after_checked {
+                "observed"
+            } else {
+                "not-observed"
+            }
+        }
+        "focus" => {
+            if after.states.iter().any(|s| s == "focused") {
+                "observed"
+            } else {
+                "not-observed"
+            }
+        }
+        "set-value" => {
+            if value.is_some() && after.value.as_deref() == value {
+                "observed"
+            } else {
+                "not-observed"
+            }
+        }
+        "increment" | "decrement" => {
+            let before_value = before.and_then(|n| n.value.as_deref()).and_then(|v| v.parse::<f64>().ok());
+            let after_value = after.value.as_deref().and_then(|v| v.parse::<f64>().ok());
+            match (before_value, after_value) {
+                (Some(b), Some(a)) if (a - b).abs() > f64::EPSILON => "observed",
+                _ => "not-observed",
+            }
+        }
+        "expand" => {
+            if after.states.iter().any(|s| s == "expanded") {
+                "observed"
+            } else {
+                "not-observed"
+            }
+        }
+        "collapse" => {
+            if !after.states.iter().any(|s| s == "expanded") {
+                "observed"
+            } else {
+                "not-observed"
+            }
+        }
+        _ => "not-checked",
+    }
+}
+
+fn atspi_action_names(proxy: &dbus::blocking::Proxy<'_, &SyncConnection>) -> Vec<String> {
+    let count: i32 = property_or_default::<i32>(proxy, "org.a11y.atspi.Action", "NActions")
+        .unwrap_or(0);
+    if count > 0 {
+        return (0..count)
+            .filter_map(|index| {
+                proxy
+                    .method_call::<(String,), _, _, _>("org.a11y.atspi.Action", "GetName", (index,))
+                    .ok()
+                    .map(|(name,)| name)
+            })
+            .collect();
+    }
+    proxy
+        .method_call::<(Vec<(String, String, String)>,), _, _, _>(
+            "org.a11y.atspi.Action",
+            "GetActions",
+            (),
+        )
+        .ok()
+        .map(|(actions,)| actions.into_iter().map(|(name, _, _)| name).collect())
+        .unwrap_or_default()
+}
+
+fn choose_action_index(action: &str, names: &[String]) -> Option<usize> {
+    let wanted: &[&str] = match action {
+        "press" => &["press", "click", "activate", "default"],
+        "toggle" => &["toggle", "press", "click", "activate"],
+        "expand" => &["expand", "open", "show", "press", "click"],
+        "collapse" => &["collapse", "close", "hide", "press", "click"],
+        "show-menu" => &["showmenu", "show menu", "menu", "press", "click"],
+        "scroll-into-view" => &["scrollintoview", "scroll into view", "show", "press"],
+        "increment" => &["increment", "increase", "press"],
+        "decrement" => &["decrement", "decrease", "press"],
+        _ => &[],
+    };
+    for target in wanted {
+        if let Some(index) = names
+            .iter()
+            .position(|name| name.to_ascii_lowercase().replace(['_', '-', ' '], "") == *target)
+        {
+            return Some(index);
+        }
+    }
+    if action == "press" && !names.is_empty() {
+        Some(0)
+    } else if action == "scroll-into-view" && !names.is_empty() {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn property_or_empty<T: for<'b> dbus::arg::Get<'b> + Default + 'static>(
+    proxy: &dbus::blocking::Proxy<'_, &SyncConnection>,
+    interface: &str,
+    name: &str,
+) -> T {
+    property_or_default(proxy, interface, name).unwrap_or_default()
+}
+
+fn property_or_default<T: for<'b> dbus::arg::Get<'b> + 'static>(
+    proxy: &dbus::blocking::Proxy<'_, &SyncConnection>,
+    interface: &str,
+    name: &str,
+) -> Option<T> {
+    proxy
+        .method_call::<(Variant<T>,), _, _, _>(
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            (interface, name),
+        )
+        .ok()
+        .map(|(value,)| value.0)
+}
+
+fn set_property_sync(
+    proxy: &dbus::blocking::Proxy<'_, &SyncConnection>,
+    interface: &str,
+    name: &str,
+    value: f64,
+) -> std::result::Result<(), dbus::Error> {
+    proxy
+        .method_call::<(), _, _, _>(
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            (interface, name, Variant(value)),
+        )
+}
+
 fn read_start_ticks(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let close = stat.rfind(')')?;
@@ -598,6 +1094,7 @@ fn session_error(id: u64, code: &'static str, message: &str) -> Response {
         ok: false,
         snapshot: None,
         snapshot_id: None,
+        outcome: None,
         pin: None,
         windows: None,
         discovery: None,
@@ -646,6 +1143,7 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             ok: true,
             snapshot: Some(snapshot),
             snapshot_id: None,
+            outcome: None,
             pin: None,
             windows: None,
             discovery: None,
@@ -657,6 +1155,7 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             ok: false,
             snapshot: None,
             snapshot_id: None,
+            outcome: None,
             pin: None,
             windows: None,
             discovery: None,
@@ -785,6 +1284,7 @@ fn capture_with_status(
     } else {
         "screen"
     };
+    clear_captured_elements();
     let mut snapshot = Snapshot {
         schema_version: 2,
         source: "os-accessibility",
@@ -846,7 +1346,8 @@ fn capture_with_status(
             "{window_key}/{}",
             segment(root_data.id.as_deref(), 0, false)
         );
-        if let Some(nodes) = provider_nodes.as_mut() {
+        push_address(&window_address);
+        let walk_result = if let Some(nodes) = provider_nodes.as_mut() {
             walk_cached(
                 nodes,
                 root_data,
@@ -857,7 +1358,7 @@ fn capture_with_status(
                 deadline,
                 &window_bounds,
                 &mut snapshot,
-            )?;
+            )
         } else {
             walk(
                 &bus,
@@ -869,8 +1370,10 @@ fn capture_with_status(
                 deadline,
                 &window_bounds,
                 &mut snapshot,
-            )?;
-        }
+            )
+        };
+        pop_address();
+        walk_result?;
     }
     Ok(snapshot)
 }
@@ -1743,6 +2246,7 @@ fn walk_cached(
     snapshot: &mut Snapshot,
 ) -> std::result::Result<(), CaptureError> {
     check_deadline(deadline, Some(snapshot))?;
+    record_element_key(&key);
     if snapshot.nodes.len() >= request.maximum_node_count {
         return node_limit_error(request.maximum_node_count, snapshot);
     }
@@ -1792,6 +2296,7 @@ fn walk_cached(
             *ids.entry(id.clone()).or_insert(0usize) += 1;
         }
     }
+    let child_addresses = data.children[..prefetch_count].to_vec();
     for (index, child) in children.into_iter().enumerate() {
         let duplicate = child.id.as_ref().is_some_and(|id| ids[id] > 1);
         let child_key = format!(
@@ -1799,7 +2304,8 @@ fn walk_cached(
             key,
             child_segment(child.id.as_deref(), index, duplicate, children_truncated)
         );
-        walk_cached(
+        push_address(&child_addresses[index]);
+        let result = walk_cached(
             nodes,
             child,
             child_key,
@@ -1809,7 +2315,9 @@ fn walk_cached(
             deadline,
             window,
             snapshot,
-        )?;
+        );
+        pop_address();
+        result?;
     }
     if children_truncated {
         return node_limit_error(request.maximum_node_count, snapshot);
@@ -1855,6 +2363,7 @@ fn walk_with_reader(
     read: &impl Fn(&Address, Instant) -> Result<NodeData>,
 ) -> std::result::Result<(), CaptureError> {
     check_deadline(deadline, Some(snapshot))?;
+    record_element_key(&key);
     if snapshot.nodes.len() >= request.maximum_node_count {
         return Err((
             "limit-reached",
@@ -1909,7 +2418,8 @@ fn walk_with_reader(
         // duplicate this id. A completed, non-truncated set is renamed below.
         let provisional_key = format!("{key}/{index}");
         let child_start = snapshot.nodes.len();
-        walk_with_reader(
+        push_address(child_address);
+        let child_result = walk_with_reader(
             child_node,
             provisional_key,
             Some(key.clone()),
@@ -1919,7 +2429,9 @@ fn walk_with_reader(
             window,
             snapshot,
             read,
-        )?;
+        );
+        pop_address();
+        child_result?;
         completed_children.push((child_start, snapshot.nodes.len(), child_id));
     }
     if !children_truncated {
@@ -1946,6 +2458,24 @@ fn walk_with_reader(
 }
 
 fn rename_subtree(nodes: &mut [Node], old_prefix: &str, new_prefix: &str) {
+    CAPTURED_ELEMENTS.with(|map| {
+        let mut captured = map.borrow_mut();
+        let prefix = old_prefix.to_string();
+        let replacement = new_prefix.to_string();
+        let keys: Vec<String> = captured.keys().cloned().collect();
+        let renames: Vec<(String, String, Address)> = keys
+            .into_iter()
+            .filter(|key| key.starts_with(&prefix))
+            .map(|key| {
+                let new_key = format!("{replacement}{}", &key[old_prefix.len()..]);
+                let address = captured.remove(&key).expect("captured key exists");
+                (key, new_key, address)
+            })
+            .collect();
+        for (_, new_key, address) in renames {
+            captured.insert(new_key, address);
+        }
+    });
     for node in nodes {
         if node.key == old_prefix || node.key.starts_with(&format!("{old_prefix}/")) {
             node.key = format!("{new_prefix}{}", &node.key[old_prefix.len()..]);
@@ -3945,6 +4475,10 @@ mod tests {
                 maximum_node_count: Some(10),
                 timeout_ms: Some(100),
                 allow_accessibility_enable: false,
+                snapshot_id: None,
+                node_key: None,
+                action: None,
+                value: None,
             },
             &mut no_pin_state,
         );
@@ -3961,6 +4495,10 @@ mod tests {
                 maximum_node_count: Some(10),
                 timeout_ms: Some(100),
                 allow_accessibility_enable: false,
+                snapshot_id: None,
+                node_key: None,
+                action: None,
+                value: None,
             },
             &mut changed_pin,
         );
@@ -3980,6 +4518,10 @@ mod tests {
                 maximum_node_count: None,
                 timeout_ms: None,
                 allow_accessibility_enable: false,
+                snapshot_id: None,
+                node_key: None,
+                action: None,
+                value: None,
             },
             &mut state,
         );
@@ -4009,6 +4551,31 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_micros(2));
         let second = new_session_state().next_snapshot_id;
         assert!(second > first, "reststate snapshot ids must not collide: {first} {second}");
+    }
+
+    #[test]
+    fn action_name_matching_uses_platform_action_names() {
+        let names = vec!["click".to_string(), "focus".to_string()];
+        assert_eq!(choose_action_index("press", &names), Some(0));
+        assert_eq!(choose_action_index("toggle", &names), Some(0));
+        assert_eq!(choose_action_index("show-menu", &["focus".to_string()]), None);
+        let names = vec!["Toggle".to_string(), "Expand".to_string()];
+        assert_eq!(choose_action_index("toggle", &names), Some(0));
+        assert_eq!(choose_action_index("expand", &names), Some(1));
+    }
+
+    #[test]
+    fn retained_snapshot_eviction_drops_element_map() {
+        let mut state = new_session_state();
+        for _ in 0..5 {
+            let id = state.allocate_snapshot_id();
+            state.retained_elements.insert(id, HashMap::new());
+        }
+        while state.retained_snapshots.len() > 4 {
+            let evicted = state.retained_snapshots.remove(0);
+            state.retained_elements.remove(&evicted);
+        }
+        assert_eq!(state.retained_elements.len(), 4);
     }
 
 }
