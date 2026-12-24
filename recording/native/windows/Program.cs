@@ -310,11 +310,13 @@ internal static class Program
         var temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".spectre-{Guid.NewGuid():N}.mp4");
         using var abort = new CancellationTokenSource();
         using var finished = new CancellationTokenSource();
-        var monitor = MonitorWindowAsync(WindowClosed, abort, finished.Token);
+        // Not disposed: the stdin reader can still cancel it after the recording has ended.
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(abort.Token);
+        var monitor = WindowCloseMonitor.RunAsync(WindowClosed, abort, stop.Token, finished.Token);
         try
         {
-            await RecordAsync(options with { Output = temporary }, frameSource, abort.Token);
-            if (WindowClosed() || abort.IsCancellationRequested)
+            await RecordAsync(options with { Output = temporary }, frameSource, stop, abort.Token);
+            if (abort.IsCancellationRequested)
                 throw new InvalidOperationException("The captured window was closed.");
             File.Move(temporary, destination, overwrite: true);
         }
@@ -347,18 +349,6 @@ internal static class Program
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeProcessHandle handle, uint milliseconds);
 
-    private static async Task MonitorWindowAsync(
-        Func<bool> windowClosed, CancellationTokenSource abort, CancellationToken finished)
-    {
-        try
-        {
-            while (!windowClosed())
-                await Task.Delay(100, finished);
-            abort.Cancel();
-        }
-        catch (OperationCanceledException) when (finished.IsCancellationRequested) { }
-    }
-
     private static async Task RecordRegionAsync(Options options)
     {
         var region = options.Region ?? throw new ArgumentException("Region capture requires --x, --y, --width, and --height.");
@@ -370,12 +360,12 @@ internal static class Program
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(options.Output)) ?? ".");
-        await RecordAsync(options, frameSource);
+        await RecordAsync(options, frameSource, new CancellationTokenSource());
     }
 
-    private static async Task RecordAsync(Options options, WgcFrameSource frameSource, CancellationToken abort = default)
+    private static async Task RecordAsync(
+        Options options, WgcFrameSource frameSource, CancellationTokenSource stopSignal, CancellationToken abort = default)
     {
-        var stopSignal = CancellationTokenSource.CreateLinkedTokenSource(abort);
         _ = Task.Run(() => WaitForStopCommand(stopSignal));
         try
         {
@@ -393,7 +383,6 @@ internal static class Program
         finally
         {
             CancelStopSignal(stopSignal);
-            stopSignal.Dispose();
         }
     }
 
