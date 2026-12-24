@@ -305,6 +305,7 @@ val verifyReleaseSmokeScripts by
                 "scripts/release-smoke.py",
                 "scripts/smoke_lib.py",
                 "scripts/mcp-stdio-smoke.py",
+                "scripts/app-session-smoke.py",
                 ".github/scripts/test-release-smoke-scripts.py",
                 "docs/RELEASE-SMOKE.md",
             )

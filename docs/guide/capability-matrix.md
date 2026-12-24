@@ -1,12 +1,13 @@
 # Automator capability matrix
 
-Spectre exposes the same *automation ideas* over three transports:
+Spectre exposes the same *automation ideas* over these transports:
 
 | Transport | Client type | Module |
 | --- | --- | --- |
 | **In-process** | `ComposeAutomator` | `:core` |
 | **HTTP** | `HttpComposeAutomator` | `:server` |
 | **Agent attach** | `AttachedAutomator` | `:agent` |
+| **App session** | `spectre` CLI and MCP server | `:cli` |
 
 They deliberately do **not** share one Kotlin interface. The agent crosses a
 reflection/classloader boundary with its own CBOR DTOs; HTTP has JSON payloads and
@@ -55,6 +56,22 @@ lease tokens and launch-and-attach whole-test leases remain a follow-up, so the 
 claim a multi-request remote transaction today. The entire coordination surface is
 **Experimental** and opt-in; see [Experimental desktop input coordination](input-coordination.md).
 
+## App sessions
+
+An [app session](app-sessions.md) reads the OS accessibility tree of any app. `AppSessionContractCorpusTest`
+runs the shared corpus and the refusal tests on a real AccessKit app.
+
+| Operation | Linux X11 (Xvfb) | Windows desktop | macOS desktop | Linux Wayland |
+| --- | --- | --- | --- | --- |
+| Windows, tree, find by name or role | **Supported** | **Supported** | **Supported** | **Not yet CI-executed** |
+| Accessibility action (`act`) | **Supported** | **Supported** | **Supported** | **Not yet CI-executed** |
+| Window still | **Supported** | **Supported** | **Supported** | **Unsupported by design** |
+
+- On hosted macOS, the helper inherits Accessibility and Screen Recording from the runner. CI therefore
+  does not cover the permissions of the signed helper itself; [release checks](../RELEASE-SMOKE.md) do.
+- Compose selectors, pointer and key input, waits and joined `capture` are **Unsupported by design** on
+  every system. The matrix gives the reason for each.
+
 ## Contract form decision (#198)
 
 | Option | Outcome |
@@ -68,6 +85,7 @@ Corpus runners today:
 | --- | --- | --- |
 | In-process | `InProcessContractCorpusTest` | `.github/workflows/ci.yml` (`./gradlew check`) |
 | HTTP | `HttpContractCorpusTest` | `.github/workflows/ci.yml` |
+| App session | `AppSessionContractCorpusTest` | `.github/workflows/validation-linux.yml` (Xvfb), `.github/workflows/windows.yml` and `.github/workflows/macos-check.yml`. All fail if a test was skipped. |
 | Agent | `AgentContractCorpusTest` (+ `AgentAttachIntegrationTest`) | `.github/workflows/validation-linux.yml` (Xvfb, fail-closed JUnit XML), `.github/workflows/macos-check.yml`. Windows: transport/ACL tests on hosted CI; full UI attach e2e is **opt-in** on physical desktops (`-Pspectre.agent.attachE2e.allowWindows=true`) and pre-tag [release smoke](../RELEASE-SMOKE.md). |
 
 ## Intersection ops (current shared surface)

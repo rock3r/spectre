@@ -24,6 +24,11 @@ On Linux, add `--allow-accessibility-enable` to accessibility-sourced CLI captur
 `allow_accessibility_enable: true` to MCP capture, only when temporary AT-SPI enablement is
 acceptable. It defaults to false and is invalid for the Compose source.
 
+An app session (`spectre open` or `launch --app`) refuses `capture` with `unsupported-for-binding`,
+because Spectre cannot prove that the still and the tree belong to the same window. Use
+`spectre screenshot <session> --window <n>` and `spectre a11y tree --session <session>` separately, and
+do not treat them as one atomic capture.
+
 Always branch on `schemaVersion` before reading. Version 1 Compose captures remain readable with
 their original fields, but they have no document `source`, `parentKey`, `id`, `platformRole`,
 `states`, `value`, `onScreen`, or `boundsSpace`. Treat a missing `source` as legacy Compose only

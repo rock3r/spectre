@@ -1,7 +1,7 @@
 package dev.sebastiano.spectre.testing.contract
 
 /**
- * Executable capability matrix for Spectre's three automator transports.
+ * Executable capability matrix for Spectre's automator transports.
  *
  * This object is the **single source of truth** for cell states. The published guide page
  * (`docs/guide/capability-matrix.md`) and the fail-closed evidence test both pin against it.
@@ -101,6 +101,7 @@ public object CapabilityMatrix {
     public val cells: List<CapabilityCell> = buildList {
         // Release smoke is a hard pre-tag proof, not retrospective CI evidence.
         addAll(accessibilityCapabilityCells())
+        addAll(appSessionCapabilityCells())
         // --- Intersection ops already on all three clients ---
         for (op in
             listOf(

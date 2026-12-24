@@ -86,7 +86,7 @@ class CapabilityMatrixEvidenceTest {
         val className = evidence.sourcePath.substringAfterLast('/').removeSuffix(".kt")
         val module = evidence.sourcePath.substringBefore('/')
 
-        if (isAgentFixtureEvidence(module, className)) {
+        if (isLiveFixtureEvidence(module, className)) {
             val namesClass = className.isNotEmpty() && workflowText.contains(className)
             val failClosed =
                 workflowText.contains("--rerun-tasks") ||
@@ -111,11 +111,12 @@ class CapabilityMatrixEvidenceTest {
         return false
     }
 
-    private fun isAgentFixtureEvidence(module: String, className: String): Boolean =
-        module == "agent" &&
-            (className.contains("AgentAttach") ||
-                className.contains("AgentContractCorpus") ||
-                className.contains("ContractCorpus"))
+    private fun isLiveFixtureEvidence(module: String, className: String): Boolean =
+        className == "AppSessionContractCorpusTest" ||
+            module == "agent" &&
+                (className.contains("AgentAttach") ||
+                    className.contains("AgentContractCorpus") ||
+                    className.contains("ContractCorpus"))
 
     @Test
     fun `unsupported-by-design cells carry a rationale`() {
@@ -233,6 +234,35 @@ class CapabilityMatrixEvidenceTest {
                 ) ?: error("Missing accessibility tree CLI cell for $platform")
             assertEquals(CellState.NotYetCiExecuted, cell.state)
             assertTrue(cell.rationale?.contains("not yet", ignoreCase = true) == true)
+        }
+    }
+
+    @Test
+    fun `app sessions offer only what a job on that OS runs`() {
+        val states =
+            CapabilityMatrix.cells
+                .filter { it.transport == AutomatorTransport.App }
+                .groupBy { it.operation }
+        for (op in listOf(AutomatorOperation.Click, AutomatorOperation.Capture)) {
+            assertEquals(listOf(CellState.UnsupportedByDesign), states[op]?.map { it.state }, "$op")
+        }
+        // Each desktop has its own job, so evidence from one OS must not stand in for another.
+        val workflows =
+            mapOf(
+                PlatformPrerequisite.LinuxXvfb to "validation-linux.yml",
+                PlatformPrerequisite.WindowsDesktop to "windows.yml",
+                PlatformPrerequisite.MacOsDesktop to "macos-check.yml",
+            )
+        for ((platform, workflow) in workflows) {
+            val offered = states.values.flatten().filter { it.platform == platform }
+            assertTrue(offered.isNotEmpty(), "$platform")
+            for (cell in offered) {
+                assertEquals(CellState.Supported, cell.state, "$platform ${cell.operation}")
+                assertTrue(
+                    cell.evidence.all { it.workflowPath.orEmpty().endsWith("/$workflow") },
+                    "$platform ${cell.operation}",
+                )
+            }
         }
     }
 

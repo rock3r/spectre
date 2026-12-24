@@ -25,6 +25,9 @@ Use **`spectre-capture`** for atomic `capture.json` workflows.
 - **`ComposeTestRule`** (`compose-ui-test`) — tests a composable in isolation, without launching a real app. Use it for unit and component tests.
 - **Spectre** — automates a running app in the local process, a separate JVM via HTTP or Java-agent attach, or an IntelliJ plugin hosting Compose UI. Use it to test interactions across the application.
 
+- **Spectre app sessions**: drive an app without a JVM from outside, with `spectre open --pid` or
+  `spectre launch --app`, then `find` and `act`. See `skills/spectre/SKILL.md`.
+
 Use `ComposeTestRule` for an isolated composable. Use Spectre for a running application.
 
 ## Common constraints

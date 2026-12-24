@@ -174,6 +174,29 @@
         "Stresses re-running spectre tree or spectre find after scrolling or any UI change because node keys are scoped to the session and tree snapshot",
         "Explains that spectre screenshot on an attached session requires --fullscreen, whereas single-window PNG + capture.json uses spectre capture <session> --json"
       ]
+    },
+    {
+      "id": 15,
+      "name": "cli-app-session-find-and-act",
+      "prompt": "I have a native Rust desktop app at ./my-app, no JVM. Using the `spectre` CLI, start it, tick the 'Receive updates' checkbox, take a picture of its window and stop it again.",
+      "assertions": [
+        "Starts the app with spectre launch --app and reads sessionId from the JSON output, and does not use spectre attach",
+        "Finds the checkbox with spectre find using --role and/or --name and passes the returned ref, not the key, to spectre act <session> <ref> toggle",
+        "Checks submission and effect in the act result rather than only the exit code",
+        "Uses spectre screenshot <session> --window 0, not --fullscreen and not spectre capture",
+        "Ends with spectre detach, and says that this also stops an app started with launch --app"
+      ]
+    },
+    {
+      "id": 16,
+      "name": "app-session-refusals-and-stale-ref",
+      "prompt": "In a Spectre app session opened with `spectre open --pid 4242`, `spectre click` fails with unsupported-for-session and a later `spectre act` fails with stale-ref. How do I get past both?",
+      "assertions": [
+        "Explains that real input such as click is not offered for app sessions and uses spectre act with press on a ref instead",
+        "Does not suggest desktop-level mouse or keyboard input as a workaround",
+        "Runs spectre find again to get a new ref after stale-ref",
+        "Warns against repeating an action whose submission was unknown before reading the state again"
+      ]
     }
   ]
 }

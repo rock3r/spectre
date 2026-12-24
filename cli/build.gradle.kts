@@ -559,6 +559,8 @@ dependencies {
     testImplementation(libs.mcp.kotlin.sdk.client)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(projects.agentTestFixture)
+    // Shared contract corpus, run on a real app session (#697).
+    testImplementation(projects.testing)
 }
 
 val userGuideDir: Directory = rootProject.layout.projectDirectory.dir("docs/guide")
@@ -595,6 +597,10 @@ tasks.withType<Test>().configureEach {
     systemProperty("spectre.project.version", project.version.toString())
     providers.systemProperty("spectre.cli.distributionExecutable").orNull?.let { executable ->
         systemProperty("spectre.cli.distributionExecutable", executable)
+    }
+    // The built fixtures/accesskit executable for AppSessionContractCorpusTest.
+    providers.systemProperty("spectre.accesskit.fixture").orNull?.let { fixture ->
+        systemProperty("spectre.accesskit.fixture", fixture)
     }
     // Opt-in for AppWindowCaptureLiveTest, which needs a desktop that allows screen capture.
     providers.systemProperty("spectre.app.capture.live").orNull?.let { live ->

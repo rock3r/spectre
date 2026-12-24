@@ -223,7 +223,7 @@ internal class AppSessionAutomator(
     private fun staleRef(message: String): DaemonResponse.Error =
         DaemonResponse.Error(
             DaemonErrorCode.OperationFailed,
-            message,
+            "${AppSessionErrorCode.StaleRef.wireName}: $message",
             category = AppSessionErrorCode.StaleRef.wireName,
         )
 
@@ -471,10 +471,10 @@ internal class AppSessionAutomator(
             else -> DaemonErrorCode.OperationFailed
         }
 
-    private fun unsupported(operation: String): Nothing =
+    private fun unsupported(operation: String, instead: String? = null): Nothing =
         throw AppSessionException(
             AppSessionErrorCode.UnsupportedForSession,
-            "$operation is not offered for app sessions",
+            "$operation is not offered for app sessions" + instead?.let { "; $it" }.orEmpty(),
         )
 
     override fun windows(): List<WindowSummaryDto> = unsupported("windows")
@@ -486,12 +486,14 @@ internal class AppSessionAutomator(
 
     override fun endWindowChangeCapture(token: Long): Long = unsupported("endWindowChangeCapture")
 
-    override fun allNodes(): List<NodeSnapshotDto> = unsupported("allNodes")
+    override fun allNodes(): List<NodeSnapshotDto> =
+        unsupported("the Compose tree", "use `a11y tree --session` (MCP: accessibility_tree)")
 
-    override fun findByTestTag(tag: String): List<NodeSnapshotDto> = unsupported("findByTestTag")
+    override fun findByTestTag(tag: String): List<NodeSnapshotDto> =
+        unsupported("find by test tag", "find by id, role, name or state")
 
     override fun findByText(text: String, exact: Boolean): List<NodeSnapshotDto> =
-        unsupported("findByText")
+        unsupported("find by text", "find by name")
 
     override fun findByContentDescription(description: String): List<NodeSnapshotDto> =
         unsupported("findByContentDescription")
@@ -515,7 +517,8 @@ internal class AppSessionAutomator(
     override fun waitForVisualIdle(timeoutMs: Long, stableFrames: Int, pollIntervalMs: Long): Unit =
         unsupported("waitForVisualIdle")
 
-    override fun click(nodeKey: String): Unit = unsupported("click")
+    override fun click(nodeKey: String): Unit =
+        unsupported("click", "use `act` with a ref from `find`")
 
     override fun doubleClick(nodeKey: String): Unit = unsupported("doubleClick")
 
@@ -536,7 +539,7 @@ internal class AppSessionAutomator(
 
     override fun pressKey(keyCode: Int, modifiers: Int): Unit = unsupported("pressKey")
 
-    override fun typeText(text: String): Unit = unsupported("typeText")
+    override fun typeText(text: String): Unit = unsupported("typing", "use `act` with set-value")
 
     override fun focusWindow(nodeKey: String): Unit = unsupported("focusWindow")
 
@@ -562,28 +565,7 @@ internal class AppSessionAutomator(
                     exception,
                 )
             }
-        val chosen =
-            when (val selector = windowSelector) {
-                null -> windows.getOrNull(windowIndex)
-                is AppWindowSelector.Index -> windows.getOrNull(selector.index)
-                is AppWindowSelector.Title -> windows.singleOrNull { it.title == selector.title }
-                is AppWindowSelector.NativeId -> windows.singleOrNull { it.nativeId == selector.id }
-            }
-                ?: throw AppSessionException(
-                    AppSessionErrorCode.UnsupportedForBinding,
-                    "the selected window has no native-window binding",
-                )
-        if ("native-window" !in chosen.bindings) {
-            throw AppSessionException(
-                AppSessionErrorCode.UnsupportedForBinding,
-                "the selected window has no native-window binding",
-            )
-        }
-        return chosen.nativeId?.toLongOrNull()?.takeIf { it != 0L }
-            ?: throw AppSessionException(
-                AppSessionErrorCode.UnsupportedForBinding,
-                "the native window binding has no usable id",
-            )
+        return nativeWindowId(windows, windowSelector, windowIndex)
     }
 
     /**
@@ -594,8 +576,8 @@ internal class AppSessionAutomator(
         throw AppSessionException(
             AppSessionErrorCode.UnsupportedForBinding,
             "capture needs a window still and an accessibility tree that are proven to come from " +
-                "the same window, and no platform can prove that yet. Use screenshot and tree " +
-                "as separate commands.",
+                "the same window, and no platform can prove that yet. Use `screenshot` and " +
+                "`a11y tree --session` as separate commands.",
         )
 
     override fun startRecording(
@@ -638,4 +620,30 @@ internal class AppSessionAutomator(
             launchedApp?.close()
         }
     }
+}
+
+/** The native id of the selected window, or a refusal if the window has no native binding. */
+private fun nativeWindowId(
+    windows: List<AppWindowSummary>,
+    selector: AppWindowSelector?,
+    windowIndex: Int,
+): Long {
+    val chosen =
+        when (selector) {
+            null -> windows.getOrNull(windowIndex)
+            is AppWindowSelector.Index -> windows.getOrNull(selector.index)
+            is AppWindowSelector.Title -> windows.singleOrNull { it.title == selector.title }
+            is AppWindowSelector.NativeId -> windows.singleOrNull { it.nativeId == selector.id }
+        }
+    if (chosen == null || "native-window" !in chosen.bindings) {
+        throw AppSessionException(
+            AppSessionErrorCode.UnsupportedForBinding,
+            "the selected window has no native-window binding",
+        )
+    }
+    return chosen.nativeId?.toLongOrNull()?.takeIf { it != 0L }
+        ?: throw AppSessionException(
+            AppSessionErrorCode.UnsupportedForBinding,
+            "the native window binding has no usable id",
+        )
 }
