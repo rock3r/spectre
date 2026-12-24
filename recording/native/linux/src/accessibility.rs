@@ -126,6 +126,8 @@ pub(crate) struct Response {
     pub(crate) ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<Snapshot>,
+    #[serde(rename = "snapshotId", skip_serializing_if = "Option::is_none")]
+    snapshot_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pin: Option<PinReply>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,6 +159,34 @@ pub(crate) struct SessionWindow {
 struct SessionState {
     pinned: Option<(u32, u64)>,
     x11: Option<crate::x11_window::X11ProcessWindowSession>,
+    next_snapshot_id: u64,
+    retained_snapshots: Vec<u64>,
+}
+
+fn new_session_state() -> SessionState {
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_micros() as u64)
+        .unwrap_or(1)
+        .max(1);
+    SessionState {
+        pinned: None,
+        x11: None,
+        next_snapshot_id: base,
+        retained_snapshots: Vec::new(),
+    }
+}
+
+impl SessionState {
+    fn allocate_snapshot_id(&mut self) -> u64 {
+        let snapshot_id = self.next_snapshot_id;
+        self.next_snapshot_id = self.next_snapshot_id.wrapping_add(1).max(1);
+        self.retained_snapshots.push(snapshot_id);
+        while self.retained_snapshots.len() > 4 {
+            self.retained_snapshots.remove(0);
+        }
+        snapshot_id
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -214,7 +244,7 @@ pub fn serve_session() -> Result<()> {
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let mut stdout = std::io::stdout().lock();
-    let mut state = SessionState { pinned: None, x11: None };
+    let mut state = new_session_state();
     let mut line = String::new();
     loop {
         line.clear();
@@ -277,6 +307,7 @@ fn session_pin(request: SessionRequest, state: &mut SessionState) -> Response {
         id: Some(request.id),
         ok: true,
         snapshot: None,
+        snapshot_id: None,
         pin: Some(PinReply {
             pid,
             start_identity: start_ticks.to_string(),
@@ -288,7 +319,7 @@ fn session_pin(request: SessionRequest, state: &mut SessionState) -> Response {
     }
 }
 
-fn session_snapshot(request: SessionRequest, state: &SessionState) -> Response {
+fn session_snapshot(request: SessionRequest, state: &mut SessionState) -> Response {
     let (pid, expected_start) = match state.pinned {
         Some(pinned) => pinned,
         None => {
@@ -322,6 +353,9 @@ fn session_snapshot(request: SessionRequest, state: &SessionState) -> Response {
     }
     let mut response = capture(snapshot_request);
     response.id = Some(request.id);
+    if response.ok {
+        response.snapshot_id = Some(state.allocate_snapshot_id());
+    }
     response
 }
 
@@ -401,6 +435,7 @@ fn session_windows(request: SessionRequest, state: &mut SessionState) -> Respons
                 id: Some(request.id),
                 ok: true,
                 snapshot: None,
+                snapshot_id: None,
                 pin: None,
                 windows: Some(mapped),
                 discovery: Some("complete"),
@@ -521,6 +556,7 @@ pub(crate) fn wayland_windows_response(id: u64, windows: Vec<Window>) -> Respons
         id: Some(id),
         ok: true,
         snapshot: None,
+        snapshot_id: None,
         pin: None,
         windows: Some(mapped),
         discovery: Some("partial"),
@@ -561,6 +597,7 @@ fn session_error(id: u64, code: &'static str, message: &str) -> Response {
         id: Some(id),
         ok: false,
         snapshot: None,
+        snapshot_id: None,
         pin: None,
         windows: None,
         discovery: None,
@@ -608,6 +645,7 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             id: None,
             ok: true,
             snapshot: Some(snapshot),
+            snapshot_id: None,
             pin: None,
             windows: None,
             discovery: None,
@@ -618,6 +656,7 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             id: None,
             ok: false,
             snapshot: None,
+            snapshot_id: None,
             pin: None,
             windows: None,
             discovery: None,
@@ -3896,6 +3935,7 @@ mod tests {
 
     #[test]
     fn session_snapshot_requires_a_pin_and_rejects_changed_start_ticks() {
+        let mut no_pin_state = new_session_state();
         let without_pin = session_snapshot(
             SessionRequest {
                 id: 4,
@@ -3906,17 +3946,12 @@ mod tests {
                 timeout_ms: Some(100),
                 allow_accessibility_enable: false,
             },
-            &SessionState {
-                pinned: None,
-                x11: None,
-            },
+            &mut no_pin_state,
         );
         assert_eq!(without_pin.error.unwrap().code, "target-exited");
 
-        let changed_pin = SessionState {
-            pinned: Some((std::process::id(), 0)),
-            x11: None,
-        };
+        let mut changed_pin = new_session_state();
+        changed_pin.pinned = Some((std::process::id(), 0));
         let changed = session_snapshot(
             SessionRequest {
                 id: 5,
@@ -3927,7 +3962,7 @@ mod tests {
                 timeout_ms: Some(100),
                 allow_accessibility_enable: false,
             },
-            &changed_pin,
+            &mut changed_pin,
         );
         assert_eq!(changed.error.unwrap().code, "target-exited");
     }
@@ -3935,10 +3970,7 @@ mod tests {
     #[test]
     fn session_pin_returns_start_identity_for_current_process() {
         let pid = std::process::id();
-        let mut state = SessionState {
-            pinned: None,
-            x11: None,
-        };
+        let mut state = new_session_state();
         let response = session_pin(
             SessionRequest {
                 id: 1,
@@ -3959,6 +3991,24 @@ mod tests {
             state.pinned,
             Some((pid, pin.start_identity.parse().unwrap()))
         );
+    }
+
+    #[test]
+    fn session_snapshot_ids_are_monotonic_and_keep_only_the_last_four() {
+        let mut state = new_session_state();
+        let base = state.next_snapshot_id;
+        let ids: Vec<u64> = (0..6).map(|_| state.allocate_snapshot_id()).collect();
+        assert_eq!(ids[0], base);
+        assert!(ids.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        assert_eq!(state.retained_snapshots, vec![ids[2], ids[3], ids[4], ids[5]]);
+    }
+
+    #[test]
+    fn fresh_helper_state_starts_from_a_new_snapshot_epoch() {
+        let first = new_session_state().next_snapshot_id;
+        std::thread::sleep(std::time::Duration::from_micros(2));
+        let second = new_session_state().next_snapshot_id;
+        assert!(second > first, "reststate snapshot ids must not collide: {first} {second}");
     }
 
 }

@@ -1,5 +1,6 @@
 package dev.sebastiano.spectre.cli
 
+import dev.sebastiano.spectre.cli.daemon.AccessibilityNode
 import dev.sebastiano.spectre.cli.daemon.AccessibilityRect
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
 import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
@@ -85,6 +86,71 @@ class AppSessionCliTest {
         val body = Json.parseToJsonElement(json.toString().trim()).jsonObject
         assertEquals("partial", body.getValue("discovery").jsonPrimitive.content)
         assertTrue(body.toString().contains("provider-frame"))
+    }
+
+    @Test
+    fun `find app selectors print keys and opaque refs`() {
+        val output = StringBuilder()
+        var seen: DaemonRequest? = null
+        val cli =
+            SpectreCli(
+                request = { request ->
+                    seen = request
+                    DaemonResponse.AppNodes(
+                        sessionId = "app-42-1",
+                        nodes =
+                            listOf(
+                                AccessibilityNode(
+                                    key = "w0/opener",
+                                    parentKey = "w0/root",
+                                    id = "opener",
+                                    platformRole = "AXButton",
+                                    role = "button",
+                                    name = "Open",
+                                    states = listOf("enabled"),
+                                    value = null,
+                                    bounds = AccessibilityRect(0, 0, 20, 20),
+                                    onScreen = true,
+                                    ref = "opaque-ref",
+                                )
+                            ),
+                    )
+                },
+                output = output,
+            )
+        assertEquals(
+            0,
+            cli.run(
+                listOf(
+                    "find",
+                    "app-42-1",
+                    "--id",
+                    "opener",
+                    "--role",
+                    "button",
+                    "--state",
+                    "enabled",
+                    "--window",
+                    "w0",
+                    "--json",
+                )
+            ),
+        )
+        assertEquals(
+            DaemonRequest.FindAppNode(
+                sessionId = "app-42-1",
+                id = "opener",
+                role = "button",
+                states = listOf("enabled"),
+                window = "w0",
+            ),
+            seen,
+        )
+        val body = Json.parseToJsonElement(output.toString().trim()).jsonObject
+        val node = body.getValue("nodes").let { it as kotlinx.serialization.json.JsonArray }[0]
+        val nodeObject = node as kotlinx.serialization.json.JsonObject
+        assertEquals("w0/opener", nodeObject.getValue("key").jsonPrimitive.content)
+        assertEquals("opaque-ref", nodeObject.getValue("ref").jsonPrimitive.content)
     }
 
     @Test

@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 private const val ACCESSIBILITY_COMMAND = "accessibility-snapshot"
 private const val PROCESS_GRACE_MS = 250L
@@ -98,6 +99,7 @@ public data class AccessibilityNode(
     val value: String?,
     val bounds: AccessibilityRect?,
     val onScreen: Boolean?,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val ref: String? = null,
 )
 
 @Serializable
@@ -133,7 +135,10 @@ public data class AccessibilityError(
 )
 
 internal sealed interface AccessibilitySnapshotResponse {
-    data class Success(val snapshot: AccessibilitySnapshot) : AccessibilitySnapshotResponse
+    data class Success(
+        val snapshot: AccessibilitySnapshot,
+        val snapshotId: Long? = null,
+    ) : AccessibilitySnapshotResponse
 
     data class Failure(val error: AccessibilityError) : AccessibilitySnapshotResponse
 }
@@ -208,7 +213,12 @@ internal fun decodeAccessibilityHelperResponse(
                     .decodeFromJsonElement<SnapshotDto>(requireNotNull(snapshotElement))
                     .toSnapshot()
             )
-        AccessibilitySnapshotResponse.Success(snapshot)
+        val snapshotId =
+            (envelope["snapshotId"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+        if (snapshotId != null) {
+            require(snapshotId >= 0) { "snapshotId must not be negative" }
+        }
+        AccessibilitySnapshotResponse.Success(snapshot, snapshotId)
     } else {
         val dto = accessibilityJson.decodeFromJsonElement<ErrorDto>(requireNotNull(errorElement))
         val code = knownErrorCode(dto.code)

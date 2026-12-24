@@ -87,19 +87,16 @@ internal constructor(
             is DaemonRequest.WaitForReloadSettled -> handleWaitOutsideLock(request)
             is DaemonRequest.Attach -> attach(request.targetPid)
             is DaemonRequest.Open -> appSessions.open(request)
+            is DaemonRequest.FindAppNode ->
+                appSessions.findNodes(request)
+                    ?: DaemonResponse.Error(
+                        DaemonErrorCode.UnsupportedForSession,
+                        "findAppNode is only available for app sessions",
+                        category = AppSessionErrorCode.UnsupportedForSession.wireName,
+                    )
             is DaemonRequest.AccessibilityTree ->
                 appSessions.accessibilityTree(request) ?: attachedAccessibility.handle(request)
-            is DaemonRequest.Capture ->
-                when {
-                    appSessions.isAppSession(request.sessionId) ->
-                        invoke(request.sessionId) { automator ->
-                            automator.capture(request.windowIndex)
-                            error("app sessions do not support capture")
-                        }
-                    request.source == DaemonCaptureSource.Accessibility ->
-                        attachedAccessibility.capture(request)
-                    else -> handleSynchronized(request)
-                }
+            is DaemonRequest.Capture -> handleCapture(request)
             is DaemonRequest.Detach -> handleDetachOutsideLock(request.sessionId)
             // close() tears down outside the monitor; must not run under @Synchronized.
             DaemonRequest.Shutdown -> {
@@ -144,6 +141,8 @@ internal constructor(
                 error("accessibility tree must use handleAccessibilityTree() outside the monitor")
             is DaemonRequest.Attach -> error("attach must use attach() outside the monitor")
             is DaemonRequest.Open -> error("open must use handleOpen() outside the monitor")
+            is DaemonRequest.FindAppNode ->
+                error("find app node must use appSessions.findNodes() outside the monitor")
             is DaemonRequest.Detach -> error("detach must use handleDetachOutsideLock")
             DaemonRequest.ListSessions ->
                 DaemonResponse.Sessions(
@@ -177,6 +176,18 @@ internal constructor(
             is DaemonRequest.WaitForReloadSettled ->
                 error("wait ops must use handleWaitOutsideLock")
             DaemonRequest.Shutdown -> error("shutdown must use handle() outside the monitor")
+        }
+
+    private fun handleCapture(request: DaemonRequest.Capture): DaemonResponse =
+        when {
+            appSessions.isAppSession(request.sessionId) ->
+                invoke(request.sessionId) { automator ->
+                    automator.capture(request.windowIndex)
+                    error("app sessions do not support capture")
+                }
+            request.source == DaemonCaptureSource.Accessibility ->
+                attachedAccessibility.capture(request)
+            else -> handleSynchronized(request)
         }
 
     private fun handleWaitOutsideLock(request: DaemonRequest): DaemonResponse {
@@ -213,19 +224,10 @@ internal constructor(
     private fun handleSessionCommand(request: DaemonRequest): DaemonResponse =
         when (request) {
             is DaemonRequest.Windows ->
-                invoke(request.sessionId) { automator ->
-                    if (automator is AppSessionAutomator) {
-                        val list = automator.appWindows()
-                        DaemonResponse.AppWindows(
-                            sessionId = request.sessionId,
-                            discovery = list.discovery,
-                            windows = list.windows,
-                            notes = list.notes,
-                        )
-                    } else {
+                appSessions.windows(request)
+                    ?: invoke(request.sessionId) { automator ->
                         DaemonResponse.Windows(request.sessionId, automator.windows())
                     }
-                }
             is DaemonRequest.AllNodes ->
                 invokeWithSession(request.sessionId) { session, automator ->
                     val nodes =

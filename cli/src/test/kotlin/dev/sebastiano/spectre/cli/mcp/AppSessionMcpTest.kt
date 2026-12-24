@@ -117,6 +117,42 @@ class AppSessionMcpTest {
     }
 
     @Test
+    fun `find tool forwards app selectors and returns refs`() = runBlocking {
+        var seen: DaemonRequest? = null
+        val server = SpectreMcpServer.create { request ->
+            seen = request
+            DaemonResponse.AppNodes("app-42-1", emptyList())
+        }
+
+        val result =
+            invokeTool(
+                server,
+                "find",
+                buildJsonObject {
+                    put("session_id", "app-42-1")
+                    put("id", "opener")
+                    put("role", "button")
+                    put("name", "Open")
+                    put("state", "enabled")
+                    put("window", "w0")
+                },
+            )
+
+        assertTrue(result.isError != true, result.toString())
+        assertEquals(
+            DaemonRequest.FindAppNode(
+                sessionId = "app-42-1",
+                id = "opener",
+                role = "button",
+                name = "Open",
+                states = listOf("enabled"),
+                window = "w0",
+            ),
+            seen,
+        )
+    }
+
+    @Test
     fun `open tool rejects non-positive pid and blank window`() = runBlocking {
         val server = SpectreMcpServer.create { error("server must not receive invalid arguments") }
 

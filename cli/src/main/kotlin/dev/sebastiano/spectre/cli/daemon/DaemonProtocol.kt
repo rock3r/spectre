@@ -89,6 +89,7 @@ public object DaemonProtocol {
             is DaemonRequest.FindByText,
             is DaemonRequest.FindByContentDescription,
             is DaemonRequest.FindByRole -> versionFor(SELECTOR_PARITY_INTRODUCED_MINOR)
+            is DaemonRequest.FindAppNode -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
             is DaemonRequest.ListJvmProcesses -> versionFor(LIST_JVM_PROCESSES_INTRODUCED_MINOR)
             is DaemonRequest.StartRecording,
             is DaemonRequest.StopRecording,
@@ -297,6 +298,21 @@ public sealed interface DaemonRequest {
     @SerialName("findByTestTag")
     public data class FindByTestTag(public override val sessionId: String, public val tag: String) :
         SessionRequest
+
+    @Serializable
+    @SerialName("findAppNode")
+    public data class FindAppNode(
+        public override val sessionId: String,
+        public val id: String? = null,
+        public val role: String? = null,
+        public val name: String? = null,
+        public val states: List<String> = emptyList(),
+        public val window: String? = null,
+        public val maximumDepth: Int = 64,
+        public val maximumNodeCount: Int = 10_000,
+        public val timeoutMs: Long = 750,
+        public val allowAccessibilityEnable: Boolean = false,
+    ) : SessionRequest
 
     @Serializable
     @SerialName("click")
@@ -590,6 +606,13 @@ public sealed interface DaemonResponse {
         public val discovery: AppWindowDiscovery,
         public val windows: List<AppWindowSummary>,
         public val notes: List<String> = emptyList(),
+    ) : DaemonResponse
+
+    @Serializable
+    @SerialName("appNodes")
+    public data class AppNodes(
+        public val sessionId: String,
+        public val nodes: List<AccessibilityNode>,
     ) : DaemonResponse
 
     @Serializable

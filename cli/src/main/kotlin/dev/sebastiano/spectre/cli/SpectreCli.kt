@@ -9,10 +9,12 @@ import com.github.ajalt.clikt.core.parse
 import com.github.ajalt.clikt.core.subcommands
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.convert
+import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.convert
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.eagerOption
 import com.github.ajalt.clikt.parameters.options.flag
+import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.types.int
 import com.github.ajalt.clikt.parameters.types.long
@@ -988,18 +990,86 @@ private class FindCommand(
     private val output: Appendable,
 ) : CliktCommand(name = "find") {
     private val sessionId: String by argument()
-    private val testTag: String by argument()
+    private val testTag: String? by argument().optional()
+    private val id: String? by option("--id")
+    private val role: String? by option("--role")
+    private val name: String? by option("--name")
+    private val states: List<String> by option("--state").multiple()
+    private val window: String? by option("--window")
     private val json: Boolean by option("--json").flag(default = false)
 
     override fun run() {
+        val appSelectorUsed =
+            id != null || role != null || name != null || states.isNotEmpty() || window != null
+        if (testTag != null && appSelectorUsed) {
+            throw CliktError("a Compose test tag cannot be combined with app selectors")
+        }
+        val tag = testTag
+        when {
+            tag != null -> findCompose(tag)
+            appSelectorUsed -> findApp()
+            else ->
+                throw CliktError(
+                    "find requires a test tag or an app selector (--id/--role/--name/--state/--window)"
+                )
+        }
+    }
+
+    private fun findCompose(tag: String) {
         val nodes =
-            when (val response = request(DaemonRequest.FindByTestTag(sessionId, testTag))) {
+            when (val response = request(DaemonRequest.FindByTestTag(sessionId, tag))) {
                 is DaemonResponse.Nodes -> response.nodes
                 is DaemonResponse.Error -> throw DaemonCommandException(response)
                 else -> error("Daemon returned an unexpected response to find")
             }
         if (json) output.append(CLI_JSON.encodeToString(TreeJson(nodes = nodes.map(::NodeJson))))
         else output.append(nodes.joinToString("\n", transform = ::formatNodeLine))
+        output.appendLine()
+    }
+
+    private fun formatAppNodeLine(
+        node: dev.sebastiano.spectre.cli.daemon.AccessibilityNode
+    ): String =
+        listOfNotNull(
+                node.key,
+                node.ref,
+                node.role ?: node.platformRole,
+                node.name?.let { "\"$it\"" },
+                node.id?.let { "#$it" },
+            )
+            .joinToString(" ")
+
+    private fun findApp() {
+        val nodes =
+            when (
+                val response =
+                    request(
+                        DaemonRequest.FindAppNode(
+                            sessionId = sessionId,
+                            id = id,
+                            role = role,
+                            name = name,
+                            states = states,
+                            window = window,
+                        )
+                    )
+            ) {
+                is DaemonResponse.AppNodes -> response.nodes
+                is DaemonResponse.Error -> throw DaemonCommandException(response)
+                is DaemonResponse.AccessibilityErrorResult ->
+                    throw DaemonCommandException(
+                        DaemonResponse.Error(
+                            DaemonErrorCode.OperationFailed,
+                            "${response.error.rawCode ?: response.error.code}: ${response.error.message}",
+                        )
+                    )
+                else -> error("Daemon returned an unexpected response to find")
+            }
+        if (json) {
+            output.append(CLI_JSON.encodeToString(AppNodesJson(nodes = nodes)))
+        } else {
+            output.append(nodes.joinToString("\n", transform = ::formatAppNodeLine))
+        }
         output.appendLine()
     }
 }
@@ -1619,6 +1689,12 @@ private data class WindowsJson(val version: Int = JSON_VERSION, val windows: Lis
 
 @Serializable
 private data class TreeJson(val version: Int = JSON_VERSION, val nodes: List<NodeJson>)
+
+@Serializable
+private data class AppNodesJson(
+    val version: Int = JSON_VERSION,
+    val nodes: List<dev.sebastiano.spectre.cli.daemon.AccessibilityNode>,
+)
 
 /**
  * `--json` shape of one node. Fields after [bounds] were added in #576; they are appended so the
