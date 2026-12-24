@@ -100,6 +100,8 @@ internal class HelperSessionAppSessionBackend(
     private val command: (Path) -> List<String> = {
         listOf(it.toString(), "accessibility-session")
     },
+    /** Covers the helper's own startup too, because the first call starts it. */
+    private val pinTimeoutMs: Long = PIN_TIMEOUT_MS,
 ) : AppSessionBackend {
     private val json = Json { ignoreUnknownKeys = true }
     private val responses = LinkedBlockingQueue<String>()
@@ -119,7 +121,7 @@ internal class HelperSessionAppSessionBackend(
                     put("op", "pin")
                     put("pid", pid)
                 },
-                PIN_TIMEOUT_MS,
+                pinTimeoutMs,
             )
         return when {
             isSuccess(envelope) -> {
