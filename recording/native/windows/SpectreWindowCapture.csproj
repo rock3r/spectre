@@ -22,6 +22,7 @@
     <Compile Include="RegionPlacement.cs" />
     <Compile Include="MonitorCaptureSelection.cs" />
     <Compile Include="WindowFrameMatch.cs" />
+    <Compile Include="WindowCloseMonitor.cs" />
     <Compile Include="SampleClock.cs" />
     <Compile Include="StillsProtocol.cs" />
     <Compile Include="AccessibilitySnapshot.cs" />
