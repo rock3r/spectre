@@ -131,8 +131,11 @@ result remains deterministic.
 
 ### macOS AX
 
-The reader checks `AXIsProcessTrusted()` without prompting. If it is false, it returns
-`permission-missing` with the System Settings Accessibility link. It runs inside the signed
+The reader checks Accessibility without prompting. Since macOS 27.3 people allow control per app, and
+`AXIsProcessTrusted()` is true as soon as any one app is allowed. So the reader names the target app
+with `AXTrustedCheckOptionTargetBundleIdentifier`, and treats `kAXErrorAPIDisabled` as a missing
+permission too. In both cases it returns `permission-missing` with the System Settings link. It runs
+inside the signed
 **Spectre Capture Helper.app**, so TCC grants belong to that exact signed app identity, not Terminal
 or a copied Swift executable. It sets `AXUIElementSetMessagingTimeout`, uses
 `AXUIElementCopyMultipleAttributeValues` for batch reads, and maps `AXIdentifier` to `id`.

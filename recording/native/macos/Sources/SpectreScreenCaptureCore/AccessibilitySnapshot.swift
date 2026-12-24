@@ -9,7 +9,17 @@ private let attributes: [String] = [
     kAXValueAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXSelectedAttribute,
     kAXPositionAttribute, kAXSizeAttribute, kAXIdentifierAttribute, kAXChildrenAttribute,
 ]
-private let accessibilitySettingsPath = "System Settings → Privacy & Security → Accessibility"
+private var accessibilitySettingsPath: String {
+    // macOS 27.3 renamed the pane and lets people allow single apps. The link still opens it.
+    let pane = AccessibilityTrust.supportsPerApp ? "System & App Protection Override" : "Accessibility"
+    return "System Settings → Privacy & Security → \(pane)"
+}
+private var accessibilityPermissionMessage: String {
+    let step = AccessibilityTrust.supportsPerApp
+        ? "allow Spectre Capture Helper to control the target app" : "enable the signed helper"
+    return "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) "
+        + "(\(accessibilityDeepLink)), \(step), then retry. Spectre did not request permission."
+}
 let accessibilityDeepLink = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
 enum AccessibilityTarget: Equatable {
@@ -128,6 +138,7 @@ struct AccessibilitySnapshot: Codable, Equatable {
 enum AccessibilityCaptureError: Error {
     case targetNotFound(String), noAccessibilityTree(String)
     case limitReached(AccessibilitySnapshot, String), timeout(AccessibilitySnapshot?)
+    case permissionMissing
 }
 enum TraversalTruncation: Equatable { case depth, nodeCount }
 struct LoadedAccessibilityNode {
@@ -439,9 +450,11 @@ private final class AXAccessibilityTree: AccessibilityTree {
             requestedTitle = title
             requestedBounds = identities[index].bounds
         }
+        guard AccessibilityTrust.isAllowed(pid: pid) else { throw AccessibilityCaptureError.permissionMissing }
         let app = AXUIElementCreateApplication(pid)
         var raw: CFTypeRef?
         let windowsError = try copyAttribute(app, kAXWindowsAttribute, deadline: deadline, value: &raw)
+        if windowsError == .apiDisabled { throw AccessibilityCaptureError.permissionMissing }
         guard windowsError == .success,
               let axWindows = raw as? [AXUIElement] else {
             throw AccessibilityCaptureError.noAccessibilityTree("target has no accessibility windows") }
@@ -508,6 +521,7 @@ private final class AXAccessibilityTree: AccessibilityTree {
         }
         let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &copied)
         guard error == .success, let values = copied as? [Any], values.count == names.count else {
+            if error == .apiDisabled { throw AccessibilityCaptureError.permissionMissing }
             if Date() >= deadline { throw AccessibilityCaptureError.timeout(nil) }
             throw AccessibilityCaptureError.noAccessibilityTree(
                 "AX attribute read failed (\(error.rawValue))")
@@ -527,7 +541,7 @@ public enum AccessibilitySnapshotCommand {
             let request = try AccessibilitySnapshotRequest.decode(stdin.readDataToEndOfFile())
             guard trusted() else {
                 write(ErrorEnvelope(error: .init(code: "permission-missing",
-                    message: "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) (\(accessibilityDeepLink)), enable the signed helper, then retry. Spectre did not request permission.",
+                    message: accessibilityPermissionMessage,
                     partialSnapshot: nil)), to: stdout); return 0
             }
             let deadline = Date().addingTimeInterval(Double(request.timeoutMs)/1000)
@@ -542,6 +556,7 @@ public enum AccessibilitySnapshotCommand {
             case let .targetNotFound(message): payload = .init(code:"target-not-found",message:message,partialSnapshot:nil)
             case let .noAccessibilityTree(message): payload = .init(code:"no-accessibility-tree",message:message,partialSnapshot:nil)
             case let .limitReached(partial,message): payload = .init(code:"limit-reached",message:message,partialSnapshot:partial)
+            case .permissionMissing: payload = .init(code:"permission-missing",message:accessibilityPermissionMessage,partialSnapshot:nil)
             case let .timeout(partial): payload = .init(code:"timeout",message:"accessibility snapshot timed out",partialSnapshot:partial)
             }
             write(ErrorEnvelope(error: payload), to: stdout); return 0
@@ -794,6 +809,8 @@ public enum AccessibilitySessionCommand {
             case let .limitReached(partial, message):
                 return sessionError(id: id, code: "limit-reached", message: message,
                                     partial: Self.encode(partial))
+            case .permissionMissing:
+                return permissionMissing(id: id)
             case let .timeout(partial):
                 return sessionError(id: id, code: "timeout",
                                     message: "accessibility snapshot timed out",
@@ -818,7 +835,7 @@ public enum AccessibilitySessionCommand {
             return sessionError(id: id, code: "target-exited",
                                 message: "the pinned process exited, or none was pinned")
         }
-        guard trusted() else { return permissionMissing(id: id) }
+        guard trusted(), AccessibilityTrust.isAllowed(pid: pin.pid) else { return permissionMissing(id: id) }
         let live: AnyObject
         switch state.retained.lookup(snapshotId: snapshotId, nodeKey: nodeKey) {
         case let .found(element): live = element
@@ -861,7 +878,7 @@ public enum AccessibilitySessionCommand {
 
     private static func permissionMissing(id: Int64) -> [String: Any] {
         sessionError(id: id, code: "permission-missing",
-            message: "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) (\(accessibilityDeepLink)), enable the signed helper, then retry. Spectre did not request permission.")
+            message: accessibilityPermissionMessage)
     }
 
     private static func windows(id: Int64, state: AccessibilitySessionState) -> [String: Any] {
