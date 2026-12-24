@@ -905,29 +905,33 @@ fn same_number(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-9 * left.abs().max(right.abs()).max(1.0)
 }
 
-fn read_state(
-    bus: &Arc<SyncConnection>,
+/// Reads `GetState` on its own: `read_node` turns a failed state read into an empty list.
+fn read_states(
+    bus: &SyncConnection,
     address: &Address,
-    state: &str,
     deadline: Instant,
-) -> Result<bool> {
-    Ok(read_node(bus, address, deadline)?
-        .states
-        .iter()
-        .any(|s| s == state))
+) -> std::result::Result<Vec<String>, ActionStop> {
+    action_proxy(bus, address, deadline)?
+        .method_call::<(Vec<u32>,), _, _, _>("org.a11y.atspi.Accessible", "GetState", ())
+        .map(|(words,)| decode_states(&words))
+        .map_err(|e| action_stop(&e, deadline))
+}
+
+fn has_state(states: &[String], state: &str) -> bool {
+    states.iter().any(|s| s == state)
 }
 
 fn state_effect(
-    bus: &Arc<SyncConnection>,
+    bus: &SyncConnection,
     address: &Address,
     state: &str,
     wanted: bool,
     deadline: Instant,
 ) -> &'static str {
     observed_when(
-        read_state(bus, address, state, deadline)
+        read_states(bus, address, deadline)
             .ok()
-            .map(|actual| actual == wanted),
+            .map(|states| has_state(&states, state) == wanted),
     )
 }
 
@@ -984,42 +988,61 @@ fn stepped_value(current: f64, minimum: f64, maximum: f64, step: f64, increment:
     }
 }
 
+/// What the control's states allow for an action, decided before anything is sent.
+#[derive(Debug, PartialEq)]
+struct ActionPlan {
+    /// Whether press or click may stand in for a missing dedicated action.
+    allow_activation: bool,
+    /// The state, and the value it should have afterwards.
+    postcondition: Option<(&'static str, bool)>,
+}
+
+fn plan_action(action: &str, states: &[String]) -> ActionPlan {
+    let (state, capability, wanted) = match action {
+        "toggle" => ("checked", "checkable", !has_state(states, "checked")),
+        "expand" => ("expanded", "expandable", true),
+        "collapse" => ("expanded", "expandable", false),
+        _ => {
+            return ActionPlan {
+                allow_activation: action == "press",
+                postcondition: None,
+            }
+        }
+    };
+    ActionPlan {
+        // Activating a control that cannot change this state would trigger something else.
+        allow_activation: has_state(states, capability) || has_state(states, state),
+        postcondition: Some((state, wanted)),
+    }
+}
+
 fn run_named_action(
-    bus: &Arc<SyncConnection>,
+    bus: &SyncConnection,
     address: &Address,
     action: &str,
     deadline: Instant,
 ) -> std::result::Result<&'static str, ActionStop> {
-    let state = match action {
-        "toggle" => Some("checked"),
-        "expand" | "collapse" => Some("expanded"),
-        _ => None,
+    let states = if matches!(action, "toggle" | "expand" | "collapse") {
+        read_states(bus, address, deadline)?
+    } else {
+        Vec::new()
     };
-    let before = state.and_then(|state| read_state(bus, address, state, deadline).ok());
-    let wanted = match action {
-        "expand" => Some(true),
-        "collapse" => Some(false),
-        _ => before.map(|checked| !checked),
-    };
-    if matches!(action, "expand" | "collapse") {
-        // A shared click action toggles, so without the current state it could do the opposite.
-        if before.is_none() {
-            return Err(ActionStop::Outcome("none", "not-checked"));
-        }
-        if before == wanted {
+    let plan = plan_action(action, &states);
+    if let ("expand" | "collapse", Some((state, wanted))) = (action, plan.postcondition) {
+        if plan.allow_activation && has_state(&states, state) == wanted {
             return Err(ActionStop::Outcome("none", "observed"));
         }
     }
     let names = atspi_action_names(bus, address, deadline)?;
-    let index = choose_action_index(action, &names)
+    let index = choose_action_index(action, plan.allow_activation, &names)
         .ok_or(ActionStop::Outcome("none", "not-checked"))?;
     let (accepted,): (bool,) = action_proxy(bus, address, deadline)?
         .method_call(ATSPI_ACTION, "DoAction", (index as i32,))
         .map_err(|e| action_stop(&e, deadline))?;
     require_accepted(accepted)?;
-    Ok(match (state, wanted) {
-        (Some(state), Some(wanted)) => state_effect(bus, address, state, wanted, deadline),
-        _ => "not-checked",
+    Ok(match plan.postcondition {
+        Some((state, wanted)) => state_effect(bus, address, state, wanted, deadline),
+        None => "not-checked",
     })
 }
 
@@ -1055,18 +1078,25 @@ fn atspi_action_names(
         .map_err(|e| action_stop(&e, deadline))
 }
 
-fn choose_action_index(action: &str, names: &[String]) -> Option<usize> {
-    let wanted: &[&str] = match action {
-        "press" => &["press", "click", "activate", "default"],
-        "toggle" => &["toggle", "press", "click", "activate"],
-        "expand" => &["expand", "open", "show", "press", "click"],
-        "collapse" => &["collapse", "close", "hide", "press", "click"],
-        // No press or click fallback: those activate an ordinary control.
+fn choose_action_index(
+    action: &str,
+    allow_activation: bool,
+    names: &[String],
+) -> Option<usize> {
+    let dedicated: &[&str] = match action {
+        "toggle" => &["toggle"],
+        "expand" => &["expand"],
+        "collapse" => &["collapse"],
         "show-menu" => &["showmenu", "menu"],
         "scroll-into-view" => &["scrollintoview", "scrollto", "scroll"],
         _ => &[],
     };
-    wanted.iter().find_map(|target| {
+    let activation: &[&str] = if allow_activation {
+        &["press", "click", "activate", "default"]
+    } else {
+        &[]
+    };
+    dedicated.iter().chain(activation).find_map(|target| {
         names
             .iter()
             .position(|name| name.to_ascii_lowercase().replace(['_', '-', ' '], "") == *target)
@@ -4586,22 +4616,32 @@ mod tests {
     }
 
     #[test]
-    fn action_name_matching_uses_platform_action_names() {
-        let names = vec!["click".to_string(), "focus".to_string()];
-        assert_eq!(choose_action_index("press", &names), Some(0));
-        assert_eq!(choose_action_index("toggle", &names), Some(0));
-        assert_eq!(choose_action_index("show-menu", &["focus".to_string()]), None);
-        let names = vec!["Toggle".to_string(), "Expand".to_string()];
-        assert_eq!(choose_action_index("toggle", &names), Some(0));
-        assert_eq!(choose_action_index("expand", &names), Some(1));
+    fn action_names_match_in_platform_spelling() {
+        let names = vec!["click".to_string(), "Toggle".to_string(), "Show Menu".to_string()];
+        assert_eq!(choose_action_index("press", true, &names), Some(0));
+        assert_eq!(choose_action_index("toggle", true, &names), Some(1));
+        assert_eq!(choose_action_index("show-menu", false, &names), Some(2));
     }
 
     #[test]
-    fn activating_actions_never_stand_in_for_menus_or_scrolling() {
-        let names = vec!["click".to_string(), "press".to_string(), "show".to_string()];
-        assert_eq!(choose_action_index("show-menu", &names), None);
-        assert_eq!(choose_action_index("scroll-into-view", &names), None);
-        assert_eq!(choose_action_index("show-menu", &["Show Menu".to_string()]), Some(0));
+    fn plain_buttons_are_never_clicked_for_another_action() {
+        let click = vec!["click".to_string(), "press".to_string(), "show".to_string()];
+        let enabled = vec!["enabled".to_string()];
+        for action in ["toggle", "expand", "collapse", "show-menu", "scroll-into-view"] {
+            let plan = plan_action(action, &enabled);
+            assert_eq!(choose_action_index(action, plan.allow_activation, &click), None, "{action}");
+        }
+    }
+
+    #[test]
+    fn capable_controls_may_use_click() {
+        let click = vec!["click".to_string()];
+        for (action, state) in [("toggle", "checkable"), ("expand", "expandable")] {
+            let plan = plan_action(action, &[state.to_string()]);
+            assert_eq!(choose_action_index(action, plan.allow_activation, &click), Some(0));
+        }
+        let checked = plan_action("toggle", &["checked".to_string()]);
+        assert_eq!(checked.postcondition, Some(("checked", false)));
     }
 
     #[test]
