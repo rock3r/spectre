@@ -271,7 +271,7 @@ private class RootCommand(
             AttachCommand(request, output),
             OpenCommand(request, output),
             DetachCommand(request, output),
-            LaunchCommand(output, errorOutput),
+            LaunchCommand(request, output, errorOutput),
             WindowsCommand(request, output),
             TreeCommand(request, output),
             AccessibilityCommand(request, output, errorOutput),
@@ -2045,7 +2045,7 @@ internal val CLI_JSON: Json = Json { encodeDefaults = true }
 
 internal class CliOutputException(cause: IOException) : IOException(cause.message, cause)
 
-private class DaemonCommandException(response: DaemonResponse.Error) :
+internal class DaemonCommandException(response: DaemonResponse.Error) :
     IOException(response.message) {
     val code: DaemonErrorCode = response.code
 }

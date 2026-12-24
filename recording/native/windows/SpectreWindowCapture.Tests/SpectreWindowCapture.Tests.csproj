@@ -29,6 +29,7 @@
     <Compile Include="../AccessibilitySnapshot.cs" Link="AccessibilitySnapshot.cs" />
     <Compile Include="../AccessibilityActions.cs" Link="AccessibilityActions.cs" />
     <Compile Include="../AccessibilitySession.cs" Link="AccessibilitySession.cs" />
+    <Compile Include="../AppLauncher.cs" Link="AppLauncher.cs" />
     <Compile Include="../AppWindows.cs" Link="AppWindows.cs" />
     <Compile Include="../WindowsUiaTreeReader.cs" Link="WindowsUiaTreeReader.cs" />
   </ItemGroup>

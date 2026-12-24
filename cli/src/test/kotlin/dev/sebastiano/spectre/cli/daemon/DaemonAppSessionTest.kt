@@ -448,7 +448,10 @@ internal class FakeAppSessionBackend(
             ActionOutcome(ActionSubmission.Complete, ActionEffect.NotChecked)
         },
     private val closeAction: () -> Unit = {},
+    private val appsAction: () -> AppWindowOwnerList = { error("apps was not expected") },
 ) : AppSessionBackend {
+    override fun apps(): AppWindowOwnerList = appsAction()
+
     var pinnedProcess: PinnedProcess? = null
         private set
 

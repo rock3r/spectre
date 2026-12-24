@@ -15,6 +15,9 @@ enum SpectreScreenCapture {
         if argv.dropFirst() == ["accessibility-session"] {
             exit(AccessibilitySessionCommand.run())
         }
+        if argv.dropFirst() == ["app-launcher"] {
+            exit(AppLauncherCommand.run())
+        }
         if isGuidePermissionsInvocation(argv) {
             let binary = argv.first ?? "spectre-screencapture"
             let reapproval = argv.contains("--reapproval")

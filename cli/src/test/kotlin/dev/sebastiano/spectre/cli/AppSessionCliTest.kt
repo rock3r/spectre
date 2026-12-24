@@ -5,6 +5,7 @@ import dev.sebastiano.spectre.cli.daemon.AccessibilityRect
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshotResponse
 import dev.sebastiano.spectre.cli.daemon.AccessibilityWindow
+import dev.sebastiano.spectre.cli.daemon.AppProviderState
 import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
 import dev.sebastiano.spectre.cli.daemon.AppWindowSummary
 import dev.sebastiano.spectre.cli.daemon.BoundsSpace
@@ -330,5 +331,62 @@ class AppSessionCliTest {
         val json = run("ps", "--apps", "--json")
         assertTrue("\"discovery\":\"partial\"" in json, json)
         assertTrue("\"windowTitles\":[\"Rune\",\"Log\"]" in json, json)
+    }
+
+    @Test
+    fun `launch app sends the command and prints the session`() {
+        var sent: DaemonRequest.LaunchApp? = null
+        fun run(vararg arguments: String): String {
+            val output = StringBuilder()
+            val cli =
+                SpectreCli(
+                    request = { request ->
+                        sent = request as DaemonRequest.LaunchApp
+                        DaemonResponse.AppLaunched(
+                            sessionId = "app-12-1",
+                            launchedPid = 10,
+                            targetPid = 12,
+                            provider = AppProviderState.Absent,
+                            providerDetail = "no tree",
+                            stdoutPath = "/tmp/out",
+                            stderrPath = "/tmp/err",
+                        )
+                    },
+                    output = output,
+                )
+            assertEquals(0, cli.run(arguments.toList()))
+            return output.toString()
+        }
+
+        assertEquals(
+            "app-12-1 pid=12 launchedPid=10\ntree=absent (no tree)\n" +
+                "stdout=/tmp/out\nstderr=/tmp/err\n",
+            run("launch", "--app", "--require-tree", "--timeout-ms", "9", "--", "tool", "--once"),
+        )
+        assertEquals(listOf("tool", "--once"), sent?.command)
+        assertEquals(9L, sent?.timeoutMs)
+        assertEquals(true, sent?.requireTree)
+        assertEquals(System.getenv("PATH"), sent?.environment?.get("PATH"))
+        assertTrue(java.nio.file.Path.of(sent?.directory.orEmpty()).isAbsolute)
+
+        val json = run("launch", "--app", "--rune-ready", "--json", "--", "tool")
+        assertTrue("\"provider\":\"absent\"" in json, json)
+        assertTrue("\"launchedPid\":10" in json, json)
+        assertEquals(true, sent?.runeReady)
+    }
+
+    @Test
+    fun `launch refuses options of the other mode`() {
+        fun code(vararg arguments: String) =
+            SpectreCli(
+                    request = { error("the daemon should not be asked") },
+                    output = StringBuilder(),
+                    errorOutput = StringBuilder(),
+                )
+                .run(arguments.toList())
+
+        assertTrue(code("launch", "--app", "--once", "--", "tool") != 0)
+        assertTrue(code("launch", "--require-tree", "--", "tool") != 0)
+        assertTrue(code("launch", "--app", "--timeout-ms", "0", "--", "tool") != 0)
     }
 }

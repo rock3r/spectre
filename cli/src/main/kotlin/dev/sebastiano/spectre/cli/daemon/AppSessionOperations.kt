@@ -13,6 +13,7 @@ internal class AppSessionOperations(
     private val backendFactory: () -> AppSessionBackend,
 ) {
     private val appSessionNumbersByPid: MutableMap<Long, Long> = mutableMapOf()
+    private val launches = AppLaunchOperations(backendFactory, isShutdown)
 
     fun isAppSession(sessionId: String?): Boolean =
         synchronized(lock) {
@@ -23,6 +24,10 @@ internal class AppSessionOperations(
     fun handleAppOnly(request: DaemonRequest): DaemonResponse? =
         when (request) {
             is DaemonRequest.Open -> open(request)
+            is DaemonRequest.LaunchApp ->
+                launches.launch(request) { pinned, app ->
+                    openPinned(pinned.pid, null, app, pinned)
+                }
             DaemonRequest.ListApps -> listApps()
             is DaemonRequest.FindAppNode -> findNodes(request) ?: appSessionOnly("findAppNode")
             is DaemonRequest.Act -> act(request) ?: appSessionOnly("act")
@@ -67,38 +72,56 @@ internal class AppSessionOperations(
                     exception.message ?: "invalid window selector",
                 )
             }
+        return openPinned(request.pid, selector)
+    }
+
+    /**
+     * @param launched stopped when the session closes, if Spectre started the app.
+     * @param expected the process that must still have [pid], if it was pinned before.
+     */
+    private fun openPinned(
+        pid: Long,
+        selector: AppWindowSelector?,
+        launched: AutoCloseable? = null,
+        expected: PinnedProcess? = null,
+    ): DaemonResponse {
         val backend =
             synchronized(lock) {
                 if (isShutdown()) return shuttingDown()
                 backendFactory()
             }
-        val pinOutcome = pinProcess(backend, request.pid)
+        val pinOutcome = pinProcess(backend, pid)
         if (pinOutcome is PinOutcome.Failure) {
             backend.close()
             return pinOutcome.error
         }
         val pinned = (pinOutcome as PinOutcome.Pinned).process
+        if (expected != null && pinned != expected) {
+            backend.close()
+            return openPinFailure("target-exited", "process $pid was replaced by another")
+        }
         return synchronized(lock) {
             if (isShutdown()) {
                 backend.close()
                 return@synchronized shuttingDown()
             }
-            val slot = (appSessionNumbersByPid[request.pid] ?: 0L) + 1L
-            appSessionNumbersByPid[request.pid] = slot
-            val sessionId = "app-${request.pid}-$slot"
+            val slot = (appSessionNumbersByPid[pid] ?: 0L) + 1L
+            appSessionNumbersByPid[pid] = slot
+            val sessionId = "app-${pid}-$slot"
             val automator =
                 AppSessionAutomator(
                     sessionId = sessionId,
                     pinnedProcess = pinned,
                     backend = backend,
                     windowSelector = selector,
+                    launchedApp = launched,
                 )
             sessionsById[sessionId] =
                 DaemonSession(
-                    summary = DaemonSessionSummary(sessionId, request.pid, null),
+                    summary = DaemonSessionSummary(sessionId, pid, null),
                     automator = automator,
                 )
-            DaemonResponse.Opened(sessionId, request.pid)
+            DaemonResponse.Opened(sessionId, pid)
         }
     }
 

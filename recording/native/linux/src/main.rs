@@ -16,6 +16,7 @@
 //! in this language environment.
 
 mod accessibility;
+mod app_launcher;
 mod gst;
 mod identity;
 mod input_map;
@@ -44,6 +45,9 @@ fn main() -> Result<()> {
     }
     if env::args().nth(1).as_deref() == Some("accessibility-session") {
         return accessibility::serve_session();
+    }
+    if env::args().nth(1).as_deref() == Some("app-launcher") {
+        return app_launcher::serve();
     }
     if env::args().any(|a| a == "--session") {
         return session::serve();

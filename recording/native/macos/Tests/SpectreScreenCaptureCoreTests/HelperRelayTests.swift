@@ -22,6 +22,10 @@ final class HelperRelayTests: XCTestCase {
         }
     }
 
+    func testTheAppLauncherStaysAChildOfTheDaemon() {
+        XCTAssertFalse(needsRelay(["app-launcher"]))
+    }
+
     func testNeverRelaysAgainOrOutsideTheAppBundle() {
         XCTAssertFalse(needsRelay(["--mode", "guide-permissions"], isWorker: true))
         XCTAssertFalse(needsRelay(["--mode", "preflight"], isApp: false))
