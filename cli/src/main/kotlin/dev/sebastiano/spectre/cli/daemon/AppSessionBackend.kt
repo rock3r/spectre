@@ -289,6 +289,13 @@ internal class HelperSessionAppSessionBackend(
             if (mapped != null) {
                 throw AppSessionException(mapped, error.message ?: mapped.wireName)
             }
+            if ((error.message ?: "").contains("unknown accessibility session op 'act'")) {
+                throw AppSessionException(
+                    AppSessionErrorCode.UnsupportedForSession,
+                    "app-session accessibility actions are not implemented by this platform's " +
+                        "helper yet",
+                )
+            }
             throw error
         }
         return parseActionOutcome(envelope)
