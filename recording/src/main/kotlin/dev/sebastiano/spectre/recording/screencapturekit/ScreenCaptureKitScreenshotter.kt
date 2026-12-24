@@ -44,6 +44,17 @@ internal constructor(
         return captureFromSession(windowOwnerPid, titleContains = title, frame = null)
     }
 
+    /** Captures one window by its exact CGWindowID, validating its owner PID. */
+    public fun captureWindowById(windowId: Long, windowOwnerPid: Long): BufferedImage {
+        require(windowId > 0) { "windowId must be positive" }
+        return captureFromSession(
+            windowOwnerPid = windowOwnerPid,
+            titleContains = null,
+            frame = null,
+            windowId = windowId,
+        )
+    }
+
     internal fun captureRegion(region: Rectangle, displayIndex: Int): BufferedImage {
         requireScreenCaptureAccess()
         val helperPath = helperExtractor.extract()
@@ -83,6 +94,7 @@ internal constructor(
         windowOwnerPid: Long,
         titleContains: String?,
         frame: FramedWindow?,
+        windowId: Long? = null,
     ): BufferedImage {
         val argv =
             HelperArguments(
@@ -90,6 +102,7 @@ internal constructor(
                     source = HelperSource.Window,
                     pid = windowOwnerPid,
                     titleContains = titleContains,
+                    windowId = windowId,
                     frame = frame?.logicalFrame,
                     output = null,
                     fps = SCREENSHOT_FRAME_RATE,

@@ -350,6 +350,8 @@ public final class dev/sebastiano/spectre/recording/screencapturekit/ScreenCaptu
 	public fun startCropped (Ldev/sebastiano/spectre/recording/screencapturekit/TitledWindow;Ljava/awt/Rectangle;JLjava/nio/file/Path;Ldev/sebastiano/spectre/recording/RecordingOptions;DD)Ldev/sebastiano/spectre/recording/RecordingHandle;
 	public final fun startMatchingTitle (Ljava/lang/String;JLjava/nio/file/Path;Ldev/sebastiano/spectre/recording/RecordingOptions;Ljava/awt/Rectangle;)Ldev/sebastiano/spectre/recording/RecordingHandle;
 	public static synthetic fun startMatchingTitle$default (Ldev/sebastiano/spectre/recording/screencapturekit/ScreenCaptureKitRecorder;Ljava/lang/String;JLjava/nio/file/Path;Ldev/sebastiano/spectre/recording/RecordingOptions;Ljava/awt/Rectangle;ILjava/lang/Object;)Ldev/sebastiano/spectre/recording/RecordingHandle;
+	public final fun startWindowById (JJLjava/nio/file/Path;Ldev/sebastiano/spectre/recording/RecordingOptions;Ljava/awt/Rectangle;)Ldev/sebastiano/spectre/recording/RecordingHandle;
+	public static synthetic fun startWindowById$default (Ldev/sebastiano/spectre/recording/screencapturekit/ScreenCaptureKitRecorder;JJLjava/nio/file/Path;Ldev/sebastiano/spectre/recording/RecordingOptions;Ljava/awt/Rectangle;ILjava/lang/Object;)Ldev/sebastiano/spectre/recording/RecordingHandle;
 }
 
 public abstract interface class dev/sebastiano/spectre/recording/screencapturekit/ScreenCaptureKitRecorder$ProcessFactory {
@@ -358,6 +360,7 @@ public abstract interface class dev/sebastiano/spectre/recording/screencaptureki
 
 public final class dev/sebastiano/spectre/recording/screencapturekit/ScreenCaptureKitScreenshotter : dev/sebastiano/spectre/recording/WindowScreenshotter {
 	public fun captureWindow (Ldev/sebastiano/spectre/recording/screencapturekit/TitledWindow;J)Ljava/awt/image/BufferedImage;
+	public final fun captureWindowById (JJ)Ljava/awt/image/BufferedImage;
 }
 
 public abstract interface class dev/sebastiano/spectre/recording/screencapturekit/TitledWindow {

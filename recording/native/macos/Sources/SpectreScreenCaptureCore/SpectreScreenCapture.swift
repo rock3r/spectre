@@ -269,6 +269,8 @@ struct Arguments {
     let source: CaptureSource
     let pid: pid_t?
     let titleContains: String?
+    /// Exact CGWindowID selector. Exclusive with titleContains and frame.
+    let windowId: CGWindowID?
     /// Untitled-window selector (points, global CG space). Exclusive with [titleContains].
     let frame: WindowFrame?
     let region: CaptureRegion?
@@ -288,6 +290,7 @@ struct Arguments {
         var source = CaptureSource.window
         var pid: pid_t?
         var titleContains: String?
+        var windowId: CGWindowID?
         var frame: WindowFrame?
         var region: CaptureRegion?
         var crop: CaptureRegion?
@@ -349,6 +352,11 @@ struct Arguments {
                 pid = parsed
             case "--title-contains":
                 titleContains = value
+            case "--window-id":
+                guard let parsed = UInt32(value), parsed > 0 else {
+                    throw CLIError(code: 2, message: "--window-id must be a positive CGWindowID")
+                }
+                windowId = CGWindowID(parsed)
             case "--frame":
                 frame = try WindowFrame.parse(value)
             case "--region":
@@ -396,6 +404,7 @@ struct Arguments {
                 source: source,
                 pid: pid,
                 titleContains: titleContains,
+                windowId: windowId,
                 frame: frame,
                 region: region,
                 crop: crop,
@@ -412,14 +421,17 @@ struct Arguments {
         switch source {
         case .window:
             guard pid != nil else { throw CLIError(code: 2, message: "--pid is required") }
-            if titleContains != nil && frame != nil {
+            let selectorCount =
+                (titleContains != nil ? 1 : 0) + (windowId != nil ? 1 : 0) + (frame != nil ? 1 : 0)
+            if selectorCount > 1 {
                 throw CLIError(
-                    code: 2, message: "--title-contains and --frame are mutually exclusive")
+                    code: 2,
+                    message: "--title-contains, --window-id and --frame are mutually exclusive")
             }
-            if frame == nil {
-                guard let titleContains, !titleContains.isEmpty else {
-                    throw CLIError(code: 2, message: "--title-contains or --frame is required")
-                }
+            if selectorCount == 0 {
+                throw CLIError(
+                    code: 2,
+                    message: "--title-contains, --window-id or --frame is required")
             }
         case .region:
             if mode == .stills {
@@ -435,8 +447,10 @@ struct Arguments {
                     code: 2,
                     message: "--crop is only valid with --source window (region uses --region)")
             }
-            if frame != nil {
-                throw CLIError(code: 2, message: "--frame is only valid with --source window")
+            if frame != nil || windowId != nil {
+                throw CLIError(
+                    code: 2,
+                    message: "--frame and --window-id are only valid with --source window")
             }
         }
         // Stills go to stdout; a dummy output keeps the struct total. An explicit output is
@@ -455,6 +469,7 @@ struct Arguments {
             source: source,
             pid: pid,
             titleContains: titleContains,
+            windowId: windowId,
             frame: frame,
             region: region,
             crop: crop,
@@ -572,11 +587,13 @@ struct WindowFrame: Equatable {
 /// How the helper picks the target among the windows of `--pid`.
 enum WindowSelector {
     case titleContains(String)
+    case windowId(CGWindowID)
     case frame(WindowFrame)
 
     var description: String {
         switch self {
         case .titleContains(let title): return "title containing '\(title)'"
+        case .windowId(let id): return "window id \(id)"
         case .frame(let frame): return "frame \(frame.description)"
         }
     }
@@ -585,6 +602,8 @@ enum WindowSelector {
 /// The window-server facts the selector needs, detached from `SCWindow` so it can be tested.
 struct WindowCandidate<ID> {
     let id: ID
+    /// The window-server id, kept apart from `id`, which may be an `SCWindow`.
+    var windowId: CGWindowID? = nil
     let pid: pid_t
     let title: String?
     let frame: CGRect
@@ -614,6 +633,8 @@ func selectWindow<ID>(
                     + "cannot select one of them")
         }
         return matches.first?.id
+    case .windowId(let windowId):
+        return owned.first { $0.windowId == windowId }?.id
     case .frame(let frame):
         let matches = owned.filter { frame.matches($0.frame) }
         if matches.count > 1 {
@@ -651,6 +672,8 @@ func staleSelectorReason<ID: Equatable>(
             return "another window now has a matching title"
         }
         return nil
+    case .windowId:
+        return nil
     case .frame(let frame):
         guard frame.matches(current.frame) else { return "the window frame changed" }
         if owned.filter({ frame.matches($0.frame) }).count > 1 {
@@ -678,7 +701,8 @@ func onScreenWindowCandidates() -> [WindowCandidate<CGWindowID>] {
             return nil
         }
         return WindowCandidate(
-            id: CGWindowID(number.uint32Value), pid: owner.int32Value,
+            id: CGWindowID(number.uint32Value), windowId: CGWindowID(number.uint32Value),
+            pid: owner.int32Value,
             title: info[kCGWindowName as String] as? String, frame: bounds)
     }
 }
@@ -838,11 +862,14 @@ final class Recorder {
     }
 
     private func requireWindowSelector() throws -> WindowSelector {
+        if let windowId = args.windowId {
+            return .windowId(windowId)
+        }
         if let frame = args.frame {
             return .frame(frame)
         }
         guard let titleContains = args.titleContains, !titleContains.isEmpty else {
-            throw CLIError(code: 2, message: "--title-contains or --frame is required")
+            throw CLIError(code: 2, message: "--title-contains, --window-id or --frame is required")
         }
         return .titleContains(titleContains)
     }
@@ -881,7 +908,8 @@ final class Recorder {
             let candidates = content.windows.compactMap { window -> WindowCandidate<SCWindow>? in
                 guard let owner = window.owningApplication?.processID else { return nil }
                 return WindowCandidate(
-                    id: window, pid: owner, title: window.title, frame: window.frame)
+                    id: window, windowId: window.windowID, pid: owner, title: window.title,
+                    frame: window.frame)
             }
             if let match = try selectWindow(candidates, pid: pid, selector: selector) {
                 return match
