@@ -35,6 +35,19 @@ class AppWindowIndexTest {
     }
 
     @Test
+    fun `a window that comes back is added last`() {
+        withSession { registry, session ->
+            registry.ids(session)
+
+            nativeOrder = listOf("20")
+            assertEquals(listOf("20"), registry.ids(session))
+
+            nativeOrder = listOf("10", "20")
+            assertEquals(listOf("20", "10"), registry.ids(session))
+        }
+    }
+
+    @Test
     fun `find counts windows like the window list does`() {
         withSession { registry, session ->
             registry.ids(session)
