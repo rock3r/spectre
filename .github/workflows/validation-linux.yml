@@ -295,7 +295,7 @@ jobs:
         env:
           XDG_SESSION_TYPE: x11
         run: |
-          sudo apt-get install -y openbox gstreamer1.0-plugins-ugly ffmpeg
+          sudo apt-get install -y openbox gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly ffmpeg
           xvfb-run -a -s "-screen 0 1280x900x24" bash -euo pipefail -c '
             openbox &
             ./gradlew --no-daemon :cli:test --tests "*AppWindowCaptureLiveTest*" --rerun \
