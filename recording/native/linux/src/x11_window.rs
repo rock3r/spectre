@@ -20,12 +20,16 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const RTLD_LAZY: c_int = 1;
 const SUCCESS: c_int = 0;
 const IS_VIEWABLE: i32 = 2;
 const ANY_PROPERTY_TYPE: c_ulong = 0;
 const XA_WM_NAME: c_ulong = 39;
+const XA_CARDINAL_ATOM: c_ulong = 6;
+const DESTROY_NOTIFY: c_int = 17;
+const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
 
 /// Width/height of `XWindowAttributes` on LP64; `map_state` sits after the aligned
 /// `Colormap`. The full struct is larger — we pass a 256-byte buffer so Xlib cannot
@@ -110,8 +114,13 @@ type XChangePropertyFn = unsafe extern "C" fn(
 type XCheckTypedWindowEventFn =
     unsafe extern "C" fn(*mut c_void, c_ulong, c_int, *mut c_long) -> c_int;
 type XDestroyWindowFn = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
+type XMapWindowFn = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
 type XSendEventFn = unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_long, *mut c_long) -> c_int;
 type XSyncFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type XErrorHandler = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+type XIOErrorHandler = unsafe extern "C" fn(*mut c_void) -> c_int;
+type XSetErrorHandlerFn = unsafe extern "C" fn(Option<XErrorHandler>) -> *mut c_void;
+type XSetIOErrorHandlerFn = unsafe extern "C" fn(Option<XIOErrorHandler>) -> *mut c_void;
 
 /// `XEvent` is a union padded to 24 C longs (192 bytes on LP64).
 const XEVENT_LONGS: usize = 24;
@@ -146,8 +155,24 @@ struct X11Api {
     change_property: XChangePropertyFn,
     check_typed_window_event: XCheckTypedWindowEventFn,
     destroy_window: XDestroyWindowFn,
+    map_window: XMapWindowFn,
     send_event: XSendEventFn,
     sync: XSyncFn,
+    set_error_handler: XSetErrorHandlerFn,
+    set_io_error_handler: XSetIOErrorHandlerFn,
+}
+
+static X11_ERROR_TRAPPED: AtomicBool = AtomicBool::new(false);
+static X11_IO_LOST: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn trap_x11_error(_display: *mut c_void, _event: *mut c_void) -> c_int {
+    X11_ERROR_TRAPPED.store(true, Ordering::SeqCst);
+    0
+}
+
+unsafe extern "C" fn trap_x11_io_error(_display: *mut c_void) -> c_int {
+    X11_IO_LOST.store(true, Ordering::SeqCst);
+    0
 }
 
 /// Refuse capture from an Xwayland server by asking the connected X server itself.
@@ -1034,8 +1059,11 @@ impl X11Api {
                     change_property: load_sym(handle, "XChangeProperty")?,
                     check_typed_window_event: load_sym(handle, "XCheckTypedWindowEvent")?,
                     destroy_window: load_sym(handle, "XDestroyWindow")?,
+                    map_window: load_sym(handle, "XMapWindow")?,
                     send_event: load_sym(handle, "XSendEvent")?,
                     sync: load_sym(handle, "XSync")?,
+                    set_error_handler: load_sym(handle, "XSetErrorHandler")?,
+                    set_io_error_handler: load_sym(handle, "XSetIOErrorHandler")?,
                 })
             })() {
                 Ok(api) => Ok(api),
@@ -1075,9 +1103,293 @@ unsafe fn dlerror_message() -> String {
     }
 }
 
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessWindow {
+    pub xid: u64,
+    pub title: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub outer: Option<(i32, i32, u32, u32)>,
+}
+
+/// Retained X11 connection and native-window bindings for one pinned process.
+///
+/// Every bound window has `StructureNotify` selected, confirmed with `XSync` before validation,
+/// and is re-checked for `DestroyNotify`, a lost connection, ownership and geometry before use.
+pub struct X11ProcessWindowSession {
+    api: X11Api,
+    display: *mut c_void,
+    root: c_ulong,
+    pid: u32,
+    bound: Vec<u64>,
+}
+
+impl Drop for X11ProcessWindowSession {
+    fn drop(&mut self) {
+        unsafe {
+            (self.api.close_display)(self.display);
+        }
+    }
+}
+
+impl X11ProcessWindowSession {
+    pub fn open(display_name: Option<&str>, pid: u32) -> Result<Self> {
+        let api = X11Api::load().context("loading libX11.so.6 for app-session window bindings")?;
+        let display_cstr = match display_name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => Some(CString::new(name).context("DISPLAY name contains an interior NUL")?),
+            None => None,
+        };
+        let display = unsafe {
+            (api.open_display)(
+                display_cstr
+                    .as_ref()
+                    .map(|s| s.as_ptr())
+                    .unwrap_or(ptr::null()),
+            )
+        };
+        if display.is_null() {
+            bail!("Could not open X display while enumerating app-session windows");
+        }
+        unsafe {
+            X11_ERROR_TRAPPED.store(false, Ordering::SeqCst);
+            X11_IO_LOST.store(false, Ordering::SeqCst);
+            (api.set_error_handler)(Some(trap_x11_error));
+            (api.set_io_error_handler)(Some(trap_x11_io_error));
+        }
+        let root = unsafe { (api.default_root_window)(display) };
+        Ok(Self {
+            api,
+            display,
+            root,
+            pid,
+            bound: Vec::new(),
+        })
+    }
+
+    pub fn refresh(&mut self) -> Result<Vec<ProcessWindow>> {
+        if X11_IO_LOST.load(Ordering::SeqCst) {
+            self.bound.clear();
+            bail!("the X11 connection was lost; the native-window binding is invalid");
+        }
+        let previous = std::mem::take(&mut self.bound);
+        let mut live_bound = Vec::new();
+        for xid in previous {
+            if self.window_still_bound(xid) && self.owner_matches(xid)? {
+                live_bound.push(xid);
+            }
+        }
+        let mut windows = Vec::new();
+        for xid in self.enumerate_candidates()? {
+            if !self.owner_matches(xid)? {
+                continue;
+            }
+            if !live_bound.contains(&xid) {
+                if !self.bind_window(xid)? {
+                    continue;
+                }
+                live_bound.push(xid);
+            }
+            let Some(window) = self.describe_window(xid)? else {
+                live_bound.retain(|bound| *bound != xid);
+                continue;
+            };
+            windows.push(window);
+        }
+        self.bound = live_bound;
+        Ok(windows)
+    }
+
+    fn enumerate_candidates(&self) -> Result<Vec<u64>> {
+        unsafe {
+            if let Some(atom) = intern_atom(&self.api, self.display, "_NET_CLIENT_LIST") {
+                let list = read_cardinal_list(&self.api, self.display, self.root, atom)?;
+                if !list.is_empty() {
+                    return Ok(list);
+                }
+            }
+        }
+        unsafe {
+            Ok(query_children(&self.api, self.display, self.root)
+                .into_iter()
+                .map(|child| child as u64)
+                .collect())
+        }
+    }
+
+    fn owner_matches(&self, xid: u64) -> Result<bool> {
+        unsafe {
+            let Some(atom) = intern_atom(&self.api, self.display, "_NET_WM_PID") else {
+                return Ok(false);
+            };
+            Ok(read_cardinal(&self.api, self.display, xid as c_ulong, atom)
+                == Some(self.pid))
+        }
+    }
+
+    fn bind_window(&self, xid: u64) -> Result<bool> {
+        unsafe {
+            X11_ERROR_TRAPPED.store(false, Ordering::SeqCst);
+            (self.api.select_input)(self.display, xid as c_ulong, STRUCTURE_NOTIFY_MASK);
+            (self.api.sync)(self.display, 0);
+            if X11_ERROR_TRAPPED.swap(false, Ordering::SeqCst) {
+                return Ok(false);
+            }
+            if X11_IO_LOST.load(Ordering::SeqCst) {
+                bail!("the X11 connection was lost while selecting StructureNotify");
+            }
+            // Confirm the selection before trusting the window: it must still be mapped and
+            // owned by the pinned process after the round trip.
+            if window_geometry(&self.api, self.display, xid as c_ulong)?.is_none() {
+                return Ok(false);
+            }
+            self.owner_matches(xid)
+        }
+    }
+
+    fn window_still_bound(&self, xid: u64) -> bool {
+        let mut event = [0 as c_long; XEVENT_LONGS];
+        unsafe {
+            if (self.api.check_typed_window_event)(
+                self.display,
+                xid as c_ulong,
+                DESTROY_NOTIFY,
+                event.as_mut_ptr(),
+            ) != 0
+            {
+                return false;
+            }
+            X11_ERROR_TRAPPED.store(false, Ordering::SeqCst);
+            (self.api.sync)(self.display, 0);
+            if X11_ERROR_TRAPPED.swap(false, Ordering::SeqCst)
+                || X11_IO_LOST.load(Ordering::SeqCst)
+            {
+                return false;
+            }
+            window_geometry(&self.api, self.display, xid as c_ulong)
+                .ok()
+                .flatten()
+                .is_some()
+        }
+    }
+
+    fn describe_window(&self, xid: u64) -> Result<Option<ProcessWindow>> {
+        unsafe {
+            let Some((width, height, map_state)) =
+                window_geometry(&self.api, self.display, xid as c_ulong)?
+            else {
+                return Ok(None);
+            };
+            if map_state != IS_VIEWABLE || width == 0 || height == 0 {
+                return Ok(None);
+            }
+            let mut x = 0;
+            let mut y = 0;
+            let mut child = 0;
+            if (self.api.translate_coordinates)(
+                self.display,
+                xid as c_ulong,
+                self.root,
+                0,
+                0,
+                &mut x,
+                &mut y,
+                &mut child,
+            ) == 0
+            {
+                return Ok(None);
+            }
+            let net_name = intern_atom(&self.api, self.display, "_NET_WM_NAME")
+                .map(|atom| read_text_property(&self.api, self.display, xid as c_ulong, atom))
+                .transpose()?
+                .flatten();
+            let wm_name = fetch_name(&self.api, self.display, xid as c_ulong)?;
+            let xa_name = read_text_property(&self.api, self.display, xid as c_ulong, XA_WM_NAME)?;
+            let title = net_name.or(wm_name).or(xa_name);
+            let extents = intern_atom(&self.api, self.display, "_NET_FRAME_EXTENTS")
+                .map(|atom| read_cardinal_list(&self.api, self.display, xid as c_ulong, atom))
+                .transpose()?
+                .unwrap_or_default();
+            let outer = outer_frame(x, y, width, height, &extents);
+            Ok(Some(ProcessWindow {
+                xid,
+                title,
+                x,
+                y,
+                width,
+                height,
+                outer,
+            }))
+        }
+    }
+}
+
+fn outer_frame(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    extents: &[u64],
+) -> Option<(i32, i32, u32, u32)> {
+    if extents.len() < 4 {
+        return None;
+    }
+    let left = i32::try_from(extents[0]).ok()?;
+    let right = i32::try_from(extents[1]).ok()?;
+    let top = i32::try_from(extents[2]).ok()?;
+    let bottom = i32::try_from(extents[3]).ok()?;
+    let outer_width = i64::from(width) + i64::from(left) + i64::from(right);
+    let outer_height = i64::from(height) + i64::from(top) + i64::from(bottom);
+    Some((
+        x.checked_sub(left)?,
+        y.checked_sub(top)?,
+        u32::try_from(outer_width.max(0)).ok()?,
+        u32::try_from(outer_height.max(0)).ok()?,
+    ))
+}
+
+unsafe fn read_cardinal_list(
+    api: &X11Api,
+    display: *mut c_void,
+    window: c_ulong,
+    atom: c_ulong,
+) -> Result<Vec<u64>> {
+    let mut actual_type = 0;
+    let mut actual_format = 0;
+    let mut nitems = 0;
+    let mut bytes_after = 0;
+    let mut prop: *mut u8 = ptr::null_mut();
+    let status = (api.get_window_property)(
+        display,
+        window,
+        atom,
+        0,
+        4096,
+        0,
+        ANY_PROPERTY_TYPE,
+        &mut actual_type,
+        &mut actual_format,
+        &mut nitems,
+        &mut bytes_after,
+        &mut prop,
+    );
+    let mut out = Vec::new();
+    if status == SUCCESS && !prop.is_null() && actual_format == 32 && nitems > 0 {
+        let values = std::slice::from_raw_parts(prop as *const c_ulong, nitems as usize);
+        out.extend(values.iter().map(|value| *value as u64));
+    }
+    if !prop.is_null() {
+        (api.free)(prop.cast());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accessibility::{Rect, Snapshot, Window};
 
     #[test]
     fn active_window_message_is_an_ewmh_pager_request_with_the_timestamp() {
@@ -1396,4 +1708,119 @@ mod tests {
     fn a_real_x_server_without_xwayland_extension_is_accepted() {
         reject_xwayland_extension(false, ":99").unwrap();
     }
+    #[test]
+    fn same_process_close_and_reopen_rebinds_only_the_new_x11_window() {
+        let display_name = match std::env::var("DISPLAY") {
+            Ok(value) if !value.trim().is_empty() => value,
+            _ => return,
+        };
+        let pid = std::process::id();
+        let api = X11Api::load().expect("load X11");
+        let display_cstr = CString::new(display_name.clone()).expect("display name");
+        let owner_display = unsafe { (api.open_display)(display_cstr.as_ptr()) };
+        assert!(!owner_display.is_null(), "open X display");
+        let root = unsafe { (api.default_root_window)(owner_display) };
+        let net_wm_pid_name = CString::new("_NET_WM_PID").expect("atom name");
+        let net_wm_pid = unsafe { (api.intern_atom)(owner_display, net_wm_pid_name.as_ptr(), 0) };
+        assert_ne!(net_wm_pid, 0, "_NET_WM_PID atom");
+
+        let create_window = |api: &X11Api| -> c_ulong {
+            let xid = unsafe {
+                (api.create_simple_window)(owner_display, root, 10, 10, 120, 80, 0, 0, 0)
+            };
+            assert_ne!(xid, 0);
+            let value = pid as c_ulong;
+            unsafe {
+                (api.change_property)(
+                    owner_display,
+                    xid,
+                    net_wm_pid,
+                    XA_CARDINAL_ATOM,
+                    32,
+                    PROP_MODE_REPLACE,
+                    (&value as *const c_ulong).cast(),
+                    1,
+                );
+                (api.map_window)(owner_display, xid);
+                (api.sync)(owner_display, 0);
+            }
+            xid
+        };
+
+        let first_xid = create_window(&api);
+        let mut session =
+            X11ProcessWindowSession::open(Some(&display_name), pid).expect("session bind");
+        let first = session.refresh().expect("first refresh");
+        assert!(
+            first.iter().any(|window| window.xid == first_xid as u64),
+            "first window must be bound: {first:?}"
+        );
+
+        unsafe {
+            (api.destroy_window)(owner_display, first_xid);
+            (api.sync)(owner_display, 0);
+        }
+        let second_xid = create_window(&api);
+        let second = session.refresh().expect("reopen refresh");
+        assert!(
+            !second.iter().any(|window| window.xid == first_xid as u64),
+            "destroyed window must be invalidated: {second:?}"
+        );
+        assert!(
+            second.iter().any(|window| window.xid == second_xid as u64),
+            "reopened window must be bound: {second:?}"
+        );
+        assert_eq!(
+            second
+                .iter()
+                .find(|window| window.xid == second_xid as u64)
+                .and_then(|window| window.title.clone()),
+            None
+        );
+
+        unsafe {
+            (api.destroy_window)(owner_display, second_xid);
+            (api.close_display)(owner_display);
+        }
+    }
+
+    #[test]
+    fn wayland_discovery_marks_partial_and_uses_provider_bindings() {
+        let windows = vec![Window {
+            key: "w0".into(),
+            title: Some("Rune".into()),
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 480,
+            },
+            bounds_space: "window",
+        }];
+        let response = crate::accessibility::wayland_windows_response(7, windows);
+        assert!(response.ok);
+        assert_eq!(response.discovery, Some("partial"));
+        assert!(response
+            .notes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|note| note.contains("partial")));
+        let windows = response.windows.unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].native_id, None);
+        assert_eq!(windows[0].bindings, vec!["provider-frame"]);
+        assert_eq!(windows[0].bounds_space, Some("window"));
+    }
+
+    #[test]
+    fn frame_extents_expand_client_bounds_to_outer_frame() {
+        assert_eq!(
+            outer_frame(10, 20, 100, 80, &[3, 4, 25, 5]),
+            Some((7, -5, 107, 110))
+        );
+        assert_eq!(outer_frame(10, 20, 100, 80, &[]), None);
+        assert_eq!(outer_frame(10, 20, 100, 80, &[1, 2]), None);
+    }
+
 }

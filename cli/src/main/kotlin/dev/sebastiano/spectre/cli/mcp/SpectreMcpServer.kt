@@ -130,11 +130,13 @@ public object SpectreMcpServer {
     private fun registerSessionTools(server: Server, request: (DaemonRequest) -> DaemonResponse) {
         server.addTool(
             name = "windows",
-            description = "List top-level windows and popup roots for an attached session.",
+            description =
+                "List top-level windows and popup roots for a session. App sessions return " +
+                    "native and provider bindings; Wayland reports partial discovery.",
             inputSchema = sessionSchema(),
         ) { call ->
             request(DaemonRequest.Windows(call.requiredSessionId())).asResult {
-                it is DaemonResponse.Windows
+                it is DaemonResponse.Windows || it is DaemonResponse.AppWindows
             }
         }
         server.addTool(

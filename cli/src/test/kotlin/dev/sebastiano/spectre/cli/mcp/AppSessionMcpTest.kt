@@ -1,6 +1,8 @@
 package dev.sebastiano.spectre.cli.mcp
 
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
+import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
+import dev.sebastiano.spectre.cli.daemon.AppWindowSummary
 import dev.sebastiano.spectre.cli.daemon.DaemonRequest
 import dev.sebastiano.spectre.cli.daemon.DaemonResponse
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
@@ -88,6 +90,30 @@ class AppSessionMcpTest {
             ),
             seen,
         )
+    }
+
+    @Test
+    fun `windows tool returns app windows with partial discovery`() = runBlocking {
+        val server = SpectreMcpServer.create { request ->
+            assertEquals(DaemonRequest.Windows("app-42-1"), request)
+            DaemonResponse.AppWindows(
+                sessionId = "app-42-1",
+                discovery = AppWindowDiscovery.Partial,
+                windows = listOf(AppWindowSummary(index = 0, title = "Rune")),
+                notes = listOf("discovery is partial"),
+            )
+        }
+
+        val result =
+            invokeTool(
+                server,
+                "windows",
+                buildJsonObject { put("session_id", "app-42-1") },
+            )
+
+        assertTrue(result.isError != true, result.toString())
+        val body = Json.parseToJsonElement((result.content.single() as TextContent).text).jsonObject
+        assertEquals("partial", body.getValue("discovery").jsonPrimitive.content)
     }
 
     @Test

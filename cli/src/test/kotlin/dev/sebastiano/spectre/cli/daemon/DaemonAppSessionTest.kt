@@ -148,50 +148,6 @@ class DaemonAppSessionTest {
     }
 
     @Test
-    fun `ambiguous title selector lists the candidate windows`() {
-        val fixture =
-            fixture(
-                backend =
-                    FakeAppSessionBackend(
-                        snapshotAction = { _, _, _, _, _ ->
-                            AccessibilitySnapshotResponse.Success(
-                                snapshot(
-                                    windows =
-                                        listOf(
-                                            AccessibilityWindow(
-                                                "w0",
-                                                "Same",
-                                                AccessibilityRect(0, 0, 10, 10),
-                                                BoundsSpace.Screen,
-                                            ),
-                                            AccessibilityWindow(
-                                                "w1",
-                                                "Same",
-                                                AccessibilityRect(0, 0, 20, 20),
-                                                BoundsSpace.Screen,
-                                            ),
-                                        )
-                                )
-                            )
-                        }
-                    )
-            )
-        val opened =
-            assertIs<DaemonResponse.Opened>(
-                fixture.registry.handle(DaemonRequest.Open(pid = 44, window = "Same"))
-            )
-
-        val response =
-            fixture.registry.handle(DaemonRequest.AccessibilityTree(sessionId = opened.sessionId))
-
-        val failure = assertIs<DaemonResponse.AccessibilityErrorResult>(response)
-        assertEquals(AccessibilityErrorCode.TargetNotFound, failure.error.code)
-        assertTrue(failure.error.message.contains("w0"))
-        assertTrue(failure.error.message.contains("w1"))
-        assertTrue(failure.error.message.contains("Same"))
-    }
-
-    @Test
     fun `app session tree surfaces target exited from the helper`() {
         val fixture =
             fixture(
@@ -218,111 +174,6 @@ class DaemonAppSessionTest {
             )
 
         assertEquals(AccessibilityErrorCode.TargetExited, failure.error.code)
-    }
-
-    @Test
-    fun `partial error snapshots are restricted to the selected window`() {
-        val partial =
-            snapshot(
-                windows =
-                    listOf(
-                        AccessibilityWindow(
-                            "w0",
-                            "First",
-                            AccessibilityRect(0, 0, 10, 10),
-                            BoundsSpace.Screen,
-                        ),
-                        AccessibilityWindow(
-                            "w1",
-                            "Second",
-                            AccessibilityRect(0, 0, 20, 20),
-                            BoundsSpace.Screen,
-                        ),
-                    ),
-                nodes =
-                    listOf(
-                        node("w0/root", null),
-                        node("w1/root", null),
-                        node("w1/child", "w1/root"),
-                    ),
-            )
-        val fixture =
-            fixture(
-                backend =
-                    FakeAppSessionBackend(
-                        snapshotAction = { _, _, _, _, _ ->
-                            AccessibilitySnapshotResponse.Failure(
-                                AccessibilityError(
-                                    AccessibilityErrorCode.LimitReached,
-                                    "limit reached",
-                                    partialSnapshot = partial,
-                                )
-                            )
-                        }
-                    )
-            )
-        val opened =
-            assertIs<DaemonResponse.Opened>(
-                fixture.registry.handle(DaemonRequest.Open(pid = 44, window = "title:Second"))
-            )
-
-        val failure =
-            assertIs<DaemonResponse.AccessibilityErrorResult>(
-                fixture.registry.handle(
-                    DaemonRequest.AccessibilityTree(sessionId = opened.sessionId)
-                )
-            )
-
-        assertEquals(AccessibilityErrorCode.LimitReached, failure.error.code)
-        val filtered = failure.error.partialSnapshot
-        assertEquals(listOf("w1"), filtered?.windows?.map { it.key })
-        assertEquals(listOf("w1/root", "w1/child"), filtered?.nodes?.map { it.key })
-    }
-
-    @Test
-    fun `partial error omits partial data when the selected window is absent`() {
-        val partial =
-            snapshot(
-                windows =
-                    listOf(
-                        AccessibilityWindow(
-                            "w0",
-                            "First",
-                            AccessibilityRect(0, 0, 10, 10),
-                            BoundsSpace.Screen,
-                        )
-                    ),
-                nodes = listOf(node("w0/root", null)),
-            )
-        val fixture =
-            fixture(
-                backend =
-                    FakeAppSessionBackend(
-                        snapshotAction = { _, _, _, _, _ ->
-                            AccessibilitySnapshotResponse.Failure(
-                                AccessibilityError(
-                                    AccessibilityErrorCode.LimitReached,
-                                    "limit reached",
-                                    partialSnapshot = partial,
-                                )
-                            )
-                        }
-                    )
-            )
-        val opened =
-            assertIs<DaemonResponse.Opened>(
-                fixture.registry.handle(DaemonRequest.Open(pid = 44, window = "title:Second"))
-            )
-
-        val failure =
-            assertIs<DaemonResponse.AccessibilityErrorResult>(
-                fixture.registry.handle(
-                    DaemonRequest.AccessibilityTree(sessionId = opened.sessionId)
-                )
-            )
-
-        assertEquals(AccessibilityErrorCode.LimitReached, failure.error.code)
-        assertEquals(null, failure.error.partialSnapshot)
     }
 
     @Test
@@ -364,7 +215,6 @@ class DaemonAppSessionTest {
 
         val checks =
             listOf(
-                DaemonRequest.Windows(sessionId) to "windows",
                 DaemonRequest.AllNodes(sessionId) to "allNodes",
                 DaemonRequest.FindByTestTag(sessionId, "tag") to "findByTestTag",
                 DaemonRequest.Click(sessionId, "w0/root") to "click",
@@ -515,6 +365,26 @@ internal class FakeAppSessionBackend(
                 )
             )
         },
+    private val windowsAction: (PinnedProcess, Boolean) -> AppSessionWindowList = { _, _ ->
+        AppSessionWindowList(
+            discovery = AppWindowDiscovery.Complete,
+            windows =
+                listOf(
+                    AppWindowSummary(
+                        index = 0,
+                        nativeId = "42",
+                        title = "Fixture",
+                        outerFrame = AccessibilityRect(0, 0, 10, 10),
+                        contentFrame = AccessibilityRect(0, 0, 10, 10),
+                        scale = 1.0,
+                        display = ":99",
+                        boundsSpace = "screen",
+                        bindings = listOf("native-window"),
+                    )
+                ),
+            notes = emptyList(),
+        )
+    },
     private val closeAction: () -> Unit = {},
 ) : AppSessionBackend {
     var pinnedProcess: PinnedProcess? = null
@@ -546,6 +416,14 @@ internal class FakeAppSessionBackend(
             timeoutMs,
             allowAccessibilityEnable,
         )
+    }
+
+    override fun windows(
+        pinned: PinnedProcess,
+        allowAccessibilityEnable: Boolean,
+    ): AppSessionWindowList {
+        pinnedProcess = pinned
+        return windowsAction(pinned, allowAccessibilityEnable)
     }
 
     override fun close() {

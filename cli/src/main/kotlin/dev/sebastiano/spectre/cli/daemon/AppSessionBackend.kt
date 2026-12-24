@@ -8,10 +8,13 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -40,10 +43,23 @@ internal interface AppSessionBackend : AutoCloseable {
         allowAccessibilityEnable: Boolean,
     ): AccessibilitySnapshotResponse
 
+    @Throws(IOException::class)
+    fun windows(
+        pinned: PinnedProcess,
+        allowAccessibilityEnable: Boolean = false,
+    ): AppSessionWindowList
+
     override fun close()
 }
 
+internal data class AppSessionWindowList(
+    val discovery: AppWindowDiscovery,
+    val windows: List<AppWindowSummary>,
+    val notes: List<String>,
+)
+
 private const val PIN_TIMEOUT_MS: Long = 5_000L
+private const val WINDOWS_TIMEOUT_MS: Long = 5_000L
 private const val RESPONSE_GRACE_MS: Long = 250L
 private const val CLOSE_WAIT_MS: Long = 250L
 private const val HELPER_EOF: String = "\u0000spectre-helper-eof"
@@ -130,6 +146,89 @@ internal class HelperSessionAppSessionBackend(
                 )
             )
         }
+    }
+
+    override fun windows(
+        pinned: PinnedProcess,
+        allowAccessibilityEnable: Boolean,
+    ): AppSessionWindowList {
+        val id = nextRequestId.incrementAndGet()
+        return try {
+            val envelope =
+                exchange(
+                    buildJsonObject {
+                        put("id", id)
+                        put("op", "windows")
+                        put("pid", pinned.pid)
+                        put("allowAccessibilityEnable", allowAccessibilityEnable)
+                    },
+                    WINDOWS_TIMEOUT_MS,
+                )
+            if (!isSuccess(envelope)) throw errorFrom(envelope)
+            parseWindowList(envelope)
+        } catch (timeout: HelperSessionTimeoutException) {
+            close()
+            throw AppSessionBackendException(
+                "timeout",
+                timeout.message ?: "app session window discovery timed out",
+                timeout,
+            )
+        }
+    }
+
+    private fun parseWindowList(envelope: JsonObject): AppSessionWindowList {
+        val discovery =
+            when (val raw = stringField(envelope, "discovery")) {
+                "complete" -> AppWindowDiscovery.Complete
+                "partial" -> AppWindowDiscovery.Partial
+                else -> throw IllegalArgumentException("unknown window discovery '$raw'")
+            }
+        val windowsJson =
+            envelope["windows"] as? JsonArray
+                ?: throw IllegalArgumentException("helper windows response is missing windows")
+        val windows = windowsJson.mapIndexed { position, element ->
+            val window =
+                element as? JsonObject
+                    ?: throw IllegalArgumentException("window $position is not an object")
+            AppWindowSummary(
+                index = intField(window, "index") ?: position,
+                providerKey = stringField(window, "providerKey"),
+                nativeId = stringField(window, "nativeId"),
+                title = stringField(window, "title"),
+                outerFrame = rectField(window, "outerFrame"),
+                contentFrame = rectField(window, "contentFrame"),
+                scale =
+                    (window["scale"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull,
+                display = stringField(window, "display"),
+                boundsSpace = stringField(window, "boundsSpace"),
+                providerState = stringField(window, "providerState"),
+                bindings =
+                    (window["bindings"] as? JsonArray).orEmpty().mapNotNull {
+                        (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content
+                    },
+            )
+        }
+        val notes =
+            (envelope["notes"] as? JsonArray).orEmpty().mapNotNull {
+                (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content
+            }
+        return AppSessionWindowList(discovery, windows, notes)
+    }
+
+    private fun stringField(obj: JsonObject, name: String): String? =
+        (obj[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun intField(obj: JsonObject, name: String): Int? =
+        (obj[name] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+
+    private fun rectField(obj: JsonObject, name: String): AccessibilityRect? {
+        val rect = obj[name] as? JsonObject ?: return null
+        return AccessibilityRect(
+            x = intField(rect, "x") ?: return null,
+            y = intField(rect, "y") ?: return null,
+            width = intField(rect, "width") ?: return null,
+            height = intField(rect, "height") ?: return null,
+        )
     }
 
     override fun close() {

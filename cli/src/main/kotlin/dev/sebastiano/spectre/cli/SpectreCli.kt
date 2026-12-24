@@ -22,6 +22,7 @@ import dev.sebastiano.spectre.agent.transport.FrameLimits
 import dev.sebastiano.spectre.agent.transport.NodeSnapshotDto
 import dev.sebastiano.spectre.agent.transport.WindowSummaryDto
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
+import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
 import dev.sebastiano.spectre.cli.daemon.CaptureSessionReport
 import dev.sebastiano.spectre.cli.daemon.DaemonCaptureSource
 import dev.sebastiano.spectre.cli.daemon.DaemonClient
@@ -1226,22 +1227,81 @@ private class WindowsCommand(
     private val json: Boolean by option("--json").flag(default = false)
 
     override fun run() {
-        val windows =
-            when (val response = request(DaemonRequest.Windows(sessionId))) {
-                is DaemonResponse.Windows -> response.windows
-                is DaemonResponse.Error -> throw DaemonCommandException(response)
-                else -> error("Daemon returned an unexpected response to windows")
-            }
+        when (val response = request(DaemonRequest.Windows(sessionId))) {
+            is DaemonResponse.Windows -> printWindows(response.windows)
+            is DaemonResponse.AppWindows -> printAppWindows(response)
+            is DaemonResponse.Error -> throw DaemonCommandException(response)
+            else -> error("Daemon returned an unexpected response to windows")
+        }
+    }
+
+    private fun printWindows(
+        windows: List<dev.sebastiano.spectre.agent.transport.WindowSummaryDto>
+    ) {
         if (json) {
             output.append(CLI_JSON.encodeToString(WindowsJson(windows = windows.map(::WindowJson))))
-        } else
+        } else {
             output.append(
                 windows.joinToString("\n") { window ->
                     "${window.index} ${window.title ?: "(untitled)"}"
                 }
             )
+        }
         output.appendLine()
     }
+
+    private fun printAppWindows(response: DaemonResponse.AppWindows) {
+        if (json) {
+            output.append(
+                CLI_JSON.encodeToString(
+                    AppWindowsJson(
+                        discovery =
+                            when (response.discovery) {
+                                AppWindowDiscovery.Complete -> "complete"
+                                AppWindowDiscovery.Partial -> "partial"
+                            },
+                        windows = response.windows.map(::toAppWindowJson),
+                        notes = response.notes,
+                    )
+                )
+            )
+        } else {
+            output.append(
+                if (response.windows.isEmpty()) "No windows."
+                else response.windows.joinToString("\n", transform = ::humanAppWindow)
+            )
+            if (response.discovery == AppWindowDiscovery.Partial) {
+                output.appendLine()
+                output.append("Window discovery is partial.")
+                response.notes.forEach { note ->
+                    output.appendLine()
+                    output.append("  $note")
+                }
+            }
+        }
+        output.appendLine()
+    }
+
+    private fun toAppWindowJson(
+        window: dev.sebastiano.spectre.cli.daemon.AppWindowSummary
+    ): AppWindowJson =
+        AppWindowJson(
+            index = window.index,
+            providerKey = window.providerKey,
+            nativeId = window.nativeId,
+            title = window.title,
+            outerFrame = window.outerFrame?.let { RectJson(it.x, it.y, it.width, it.height) },
+            contentFrame = window.contentFrame?.let { RectJson(it.x, it.y, it.width, it.height) },
+            scale = window.scale,
+            display = window.display,
+            boundsSpace = window.boundsSpace,
+            providerState = window.providerState,
+            bindings = window.bindings,
+        )
+
+    private fun humanAppWindow(window: dev.sebastiano.spectre.cli.daemon.AppWindowSummary): String =
+        "${window.index} ${window.nativeId ?: "(no native id)"} " +
+            "${window.title ?: "(untitled)"} [${window.bindings.joinToString(",")}]"
 }
 
 private class DetachCommand(
@@ -1603,6 +1663,29 @@ private data class WindowJson(
 )
 
 @Serializable private data class RectJson(val x: Int, val y: Int, val width: Int, val height: Int)
+
+@Serializable
+private data class AppWindowsJson(
+    val version: Int = JSON_VERSION,
+    val discovery: String,
+    val windows: List<AppWindowJson>,
+    val notes: List<String> = emptyList(),
+)
+
+@Serializable
+private data class AppWindowJson(
+    val index: Int,
+    val providerKey: String? = null,
+    val nativeId: String? = null,
+    val title: String? = null,
+    val outerFrame: RectJson? = null,
+    val contentFrame: RectJson? = null,
+    val scale: Double? = null,
+    val display: String? = null,
+    val boundsSpace: String? = null,
+    val providerState: String? = null,
+    val bindings: List<String> = emptyList(),
+)
 
 @Serializable
 private data class PsJson(val version: Int = JSON_VERSION, val processes: List<PsProcessJson>)

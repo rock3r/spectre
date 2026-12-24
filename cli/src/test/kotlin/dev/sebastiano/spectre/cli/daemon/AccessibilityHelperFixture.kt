@@ -36,7 +36,8 @@ object AccessibilityHelperFixture {
             "session",
             "session-stuck",
             "session-target-exited",
-            "session-pin-error" -> sessionLoop(args.first())
+            "session-pin-error",
+            "session-wayland" -> sessionLoop(args.first())
             "ready" -> {
                 val directory = Path.of(args[1])
                 Files.writeString(
@@ -68,6 +69,17 @@ object AccessibilityHelperFixture {
                         },
                     )
                 "snapshot" -> writeLine(writer, sessionSnapshotResponse(id, mode))
+                "windows" ->
+                    writeLine(
+                        writer,
+                        if (mode == "session-wayland")
+                            sessionWindowsResponse(
+                                id,
+                                discovery = "partial",
+                                note = "discovery is partial: Wayland has no compositor list",
+                            )
+                        else sessionWindowsResponse(id, discovery = "complete"),
+                    )
                 else -> error("unexpected session op")
             }
         }
@@ -85,6 +97,63 @@ object AccessibilityHelperFixture {
                 },
             )
         }
+
+    private fun sessionWindowsResponse(
+        id: Long,
+        discovery: String,
+        note: String? = null,
+    ): JsonObject = buildJsonObject {
+        put("id", id)
+        put("ok", true)
+        put("discovery", discovery)
+        put(
+            "windows",
+            kotlinx.serialization.json.buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("index", 0)
+                        put("providerKey", "w0")
+                        put("nativeId", "123")
+                        put("title", "Fixture")
+                        put(
+                            "outerFrame",
+                            buildJsonObject {
+                                put("x", 0)
+                                put("y", 0)
+                                put("width", 100)
+                                put("height", 80)
+                            },
+                        )
+                        put(
+                            "contentFrame",
+                            buildJsonObject {
+                                put("x", 0)
+                                put("y", 0)
+                                put("width", 100)
+                                put("height", 80)
+                            },
+                        )
+                        put("scale", 1.0)
+                        put("display", ":99")
+                        put("boundsSpace", "screen")
+                        put("providerState", null)
+                        put(
+                            "bindings",
+                            kotlinx.serialization.json.buildJsonArray {
+                                add(kotlinx.serialization.json.JsonPrimitive("native-window"))
+                            },
+                        )
+                    }
+                )
+            },
+        )
+        put(
+            "notes",
+            kotlinx.serialization.json.buildJsonArray {
+                if (note != null) add(kotlinx.serialization.json.JsonPrimitive(note))
+            },
+        )
+    }
 
     private fun sessionPinResponse(id: Long, request: JsonObject): JsonObject {
         val pid = request.getValue("pid").jsonPrimitive.long
