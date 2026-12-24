@@ -23,9 +23,28 @@ internal class AppSessionOperations(
     fun handleAppOnly(request: DaemonRequest): DaemonResponse? =
         when (request) {
             is DaemonRequest.Open -> open(request)
+            DaemonRequest.ListApps -> listApps()
             is DaemonRequest.FindAppNode -> findNodes(request) ?: appSessionOnly("findAppNode")
             is DaemonRequest.Act -> act(request) ?: appSessionOnly("act")
             else -> null
+        }
+
+    private fun listApps(): DaemonResponse =
+        try {
+            val owners = backendFactory().use { it.apps() }
+            val apps =
+                owners.apps.map { app ->
+                    val command =
+                        ProcessHandle.of(app.pid).flatMap { it.info().command() }.orElse(null)
+                    app.copy(name = command?.substringAfterLast('/')?.substringAfterLast('\\'))
+                }
+            DaemonResponse.Apps(apps, owners.discovery, owners.notes)
+        } catch (exception: AppSessionBackendException) {
+            openPinFailure(exception.wireCode, exception.message ?: exception.wireCode)
+        } catch (exception: IOException) {
+            openPinFailure(null, exception.message ?: "could not list apps")
+        } catch (exception: IllegalArgumentException) {
+            openPinFailure(null, exception.message ?: "could not list apps")
         }
 
     private fun appSessionOnly(operation: String): DaemonResponse.Error =

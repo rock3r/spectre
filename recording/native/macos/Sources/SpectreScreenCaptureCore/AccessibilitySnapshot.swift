@@ -725,6 +725,7 @@ public enum AccessibilitySessionCommand {
             return snapshot(id: id, object: object, state: state, trusted: trusted)
         case "windows": return windows(id: id, state: state)
         case "act": return act(id: id, object: object, state: state, trusted: trusted)
+        case "apps": return apps(id: id)
         default:
             return sessionError(id: id, code: "invalid-request", message: "unknown op \(op)")
         }
@@ -862,6 +863,18 @@ public enum AccessibilitySessionCommand {
     private static func permissionMissing(id: Int64) -> [String: Any] {
         sessionError(id: id, code: "permission-missing",
             message: "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) (\(accessibilityDeepLink)), enable the signed helper, then retry. Spectre did not request permission.")
+    }
+
+    /// Lists processes that own windows. Needs no pinned process.
+    private static func apps(id: Int64) -> [String: Any] {
+        guard let owners = MacWindowOwner.list() else {
+            return sessionError(id: id, code: "unknown", message: "could not list windows")
+        }
+        // Without Screen Recording permission macOS leaves out other apps' window titles.
+        let notes = owners.contains { !$0.titles.isEmpty } || owners.isEmpty
+            ? [] : ["window titles need Screen Recording permission"]
+        return ["id": id, "ok": true, "discovery": "complete", "notes": notes,
+                "apps": owners.map { ["pid": $0.pid, "titles": $0.titles] as [String: Any] }]
     }
 
     private static func windows(id: Int64, state: AccessibilitySessionState) -> [String: Any] {

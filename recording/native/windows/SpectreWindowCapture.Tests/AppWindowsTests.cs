@@ -41,4 +41,20 @@ public sealed class AppWindowsTests
     }
 
 
+
+    [Fact]
+    public void OwnersKeepOnlyVisibleWindowsGroupedByProcess()
+    {
+        WindowsWindowCandidate Window(uint pid, string? title, bool visible = true, bool cloaked = false) =>
+            new(new IntPtr(1), pid, visible, cloaked, 100, 50, title);
+
+        var owners = WindowsAppWindowRules.Owners([
+            Window(9, "Second"), Window(4, null), Window(9, "Third"),
+            Window(7, "Hidden", visible: false), Window(8, "Cloaked", cloaked: true),
+        ]);
+
+        Assert.Equal([4u, 9u], owners.Select(owner => owner.Pid));
+        Assert.Empty(owners[0].Titles);
+        Assert.Equal(["Second", "Third"], owners[1].Titles);
+    }
 }

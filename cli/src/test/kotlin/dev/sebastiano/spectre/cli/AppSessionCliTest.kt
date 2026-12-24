@@ -8,6 +8,7 @@ import dev.sebastiano.spectre.cli.daemon.AccessibilityWindow
 import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
 import dev.sebastiano.spectre.cli.daemon.AppWindowSummary
 import dev.sebastiano.spectre.cli.daemon.BoundsSpace
+import dev.sebastiano.spectre.cli.daemon.DaemonAppSummary
 import dev.sebastiano.spectre.cli.daemon.DaemonRequest
 import dev.sebastiano.spectre.cli.daemon.DaemonResponse
 import dev.sebastiano.spectre.cli.daemon.DaemonSessionRegistry
@@ -297,5 +298,37 @@ class AppSessionCliTest {
             },
             output.toString(),
         )
+    }
+
+    @Test
+    fun `ps apps lists window owners as text and JSON`() {
+        fun run(vararg arguments: String): String {
+            val output = StringBuilder()
+            val cli =
+                SpectreCli(
+                    request = { request ->
+                        assertEquals(DaemonRequest.ListApps, request)
+                        DaemonResponse.Apps(
+                            listOf(
+                                DaemonAppSummary(7, "gallery", listOf("Rune", "Log")),
+                                DaemonAppSummary(9),
+                            ),
+                            AppWindowDiscovery.Partial,
+                            listOf("partial list"),
+                        )
+                    },
+                    output = output,
+                )
+            assertEquals(0, cli.run(arguments.toList()))
+            return output.toString()
+        }
+
+        assertEquals(
+            "7 gallery \"Rune\" \"Log\"\n9 (unknown)\nnote: partial list\n",
+            run("ps", "--apps"),
+        )
+        val json = run("ps", "--apps", "--json")
+        assertTrue("\"discovery\":\"partial\"" in json, json)
+        assertTrue("\"windowTitles\":[\"Rune\",\"Log\"]" in json, json)
     }
 }

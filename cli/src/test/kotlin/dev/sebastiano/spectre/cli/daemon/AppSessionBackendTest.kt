@@ -104,6 +104,23 @@ class AppSessionBackendTest {
     }
 
     @Test
+    fun `apps are listed without pinning a process`() {
+        backend("session").use { backend ->
+            val owners = backend.apps()
+
+            assertEquals(AppWindowDiscovery.Partial, owners.discovery)
+            assertEquals(
+                listOf(
+                    DaemonAppSummary(7, windowTitles = listOf("One", "Two")),
+                    DaemonAppSummary(9),
+                ),
+                owners.apps,
+            )
+            assertEquals(listOf("partial list"), owners.notes)
+        }
+    }
+
+    @Test
     fun `pin failure keeps the helper wire error code`() {
         val backend = backend("session-pin-error")
         val error = assertFailsWith<AppSessionBackendException> { backend.pin(1) }

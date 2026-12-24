@@ -58,6 +58,7 @@ internal static class AccessibilitySessionProtocol
                 "snapshot" => Snapshot(reader, id, root, pinned, ref nextSnapshotId, retained),
                 "windows" => Windows(id, root, pinned, ref windows),
                 "act" => Act(id, root, pinned, retained),
+                "apps" => Apps(id),
                 _ => Error(id, "invalid-request", $"unknown accessibility session op '{op}'"),
             };
         }
@@ -221,6 +222,17 @@ internal static class AccessibilitySessionProtocol
             return Error(id, e.Code, e.Message);
         }
     }
+
+    /// <summary>Lists processes that own windows. Needs no pinned process.</summary>
+    private static string Apps(long id) =>
+        JsonSerializer.Serialize(new
+        {
+            id,
+            ok = true,
+            discovery = "complete",
+            apps = WindowsAppWindowCatalog.ListOwners().Select(owner => new { pid = owner.Pid, titles = owner.Titles }),
+            notes = Array.Empty<string>(),
+        }, AccessibilitySnapshotProtocol.JsonOptions);
 
     private static string Windows(long id, JsonElement root, Pinned? pinned,
         ref WindowsAppWindowCatalog? catalog)

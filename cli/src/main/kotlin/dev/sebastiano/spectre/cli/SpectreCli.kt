@@ -26,6 +26,7 @@ import dev.sebastiano.spectre.agent.transport.WindowSummaryDto
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
 import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
 import dev.sebastiano.spectre.cli.daemon.CaptureSessionReport
+import dev.sebastiano.spectre.cli.daemon.DaemonAppSummary
 import dev.sebastiano.spectre.cli.daemon.DaemonCaptureSource
 import dev.sebastiano.spectre.cli.daemon.DaemonClient
 import dev.sebastiano.spectre.cli.daemon.DaemonEndpoint
@@ -1574,8 +1575,12 @@ private class PsCommand(
     private val output: Appendable,
 ) : CliktCommand(name = "ps") {
     private val json: Boolean by option("--json").flag(default = false)
+    private val apps: Boolean by
+        option("--apps", help = "List processes that own visible windows, not only JVMs")
+            .flag(default = false)
 
     override fun run() {
+        if (apps) return listApps()
         val processes =
             when (
                 val response =
@@ -1594,6 +1599,35 @@ private class PsCommand(
                 if (processes.isEmpty()) "No attachable JVM processes."
                 else processes.joinToString("\n", transform = ::humanProcess)
             )
+        }
+        output.appendLine()
+    }
+
+    private fun listApps() {
+        val response =
+            when (val response = request(DaemonRequest.ListApps)) {
+                is DaemonResponse.Apps -> response
+                is DaemonResponse.Error -> throw DaemonCommandException(response)
+                else -> error("Daemon returned an unexpected response to list apps")
+            }
+        if (json) {
+            output.append(
+                CLI_JSON.encodeToString(
+                    PsAppsJson(
+                        apps = response.apps,
+                        discovery = response.discovery,
+                        notes = response.notes,
+                    )
+                )
+            )
+        } else {
+            val lines =
+                response.apps.map { app ->
+                    listOf(app.pid.toString(), app.name ?: "(unknown)")
+                        .plus(app.windowTitles.map { "\"$it\"" })
+                        .joinToString(" ")
+                } + response.notes.map { "note: $it" }
+            output.append(lines.ifEmpty { listOf("No processes with windows.") }.joinToString("\n"))
         }
         output.appendLine()
     }
@@ -1837,6 +1871,14 @@ private data class AppWindowJson(
 
 @Serializable
 private data class PsJson(val version: Int = JSON_VERSION, val processes: List<PsProcessJson>)
+
+@Serializable
+private data class PsAppsJson(
+    val version: Int = JSON_VERSION,
+    val apps: List<DaemonAppSummary>,
+    val discovery: AppWindowDiscovery,
+    val notes: List<String>,
+)
 
 @Serializable private data class PsProcessJson(val pid: Long, val displayName: String)
 

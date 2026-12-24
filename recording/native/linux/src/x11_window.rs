@@ -1209,6 +1209,27 @@ impl X11ProcessWindowSession {
         })
     }
 
+    /// Every viewable top-level window that names its owner, as (pid, title). Binds nothing.
+    pub fn list_all(display_name: Option<&str>) -> Result<Vec<(u32, Option<String>)>> {
+        let session = Self::open(display_name, 0)?;
+        let Some(pid_atom) = (unsafe { intern_atom(&session.api, session.display, "_NET_WM_PID") })
+        else {
+            return Ok(Vec::new());
+        };
+        let mut windows = Vec::new();
+        for xid in session.enumerate_candidates()? {
+            let window = xid as c_ulong;
+            let owner = unsafe { read_cardinal(&session.api, session.display, window, pid_atom) };
+            let geometry = unsafe { window_geometry(&session.api, session.display, window)? };
+            let viewable = matches!(geometry, Some((_, _, IS_VIEWABLE)));
+            if let (Some(pid), true) = (owner, viewable) {
+                let title = session.describe_window(xid)?.and_then(|window| window.title);
+                windows.push((pid, title));
+            }
+        }
+        Ok(windows)
+    }
+
     pub fn refresh(&mut self) -> Result<Vec<ProcessWindow>> {
         if X11_IO_LOST.load(Ordering::SeqCst) {
             self.bound.clear();

@@ -22,8 +22,18 @@ internal sealed record WindowsAppWindow(
     double Scale,
     IReadOnlyList<string> Bindings);
 
+internal sealed record WindowsWindowOwner(uint Pid, IReadOnlyList<string> Titles);
+
 internal static class WindowsAppWindowRules
 {
+    public static List<WindowsWindowOwner> Owners(IReadOnlyCollection<WindowsWindowCandidate> candidates) =>
+        candidates.Select(candidate => candidate.OwnerPid).Distinct().Order()
+            .Select(pid => (pid, windows: Filter(candidates, pid)))
+            .Where(owner => owner.windows.Count > 0)
+            .Select(owner => new WindowsWindowOwner(owner.pid,
+                owner.windows.Select(window => window.Title).OfType<string>().ToList()))
+            .ToList();
+
     /// The 6-HWND Rune case: only normal, visible, uncloaked, non-zero windows of the pinned
     /// process remain candidates.
     public static List<WindowsWindowCandidate> Filter(IEnumerable<WindowsWindowCandidate> candidates, uint pinnedPid) =>
@@ -240,14 +250,20 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
         return lease.IsBound(handle, IsWindow(handle), owner == pid);
     }
 
-    private List<WindowsWindowCandidate> EnumerateCandidates()
+    /// <summary>Processes that own at least one visible window.</summary>
+    public static List<WindowsWindowOwner> ListOwners() => WindowsAppWindowRules.Owners(Enumerate(null));
+
+    private List<WindowsWindowCandidate> EnumerateCandidates() =>
+        WindowsAppWindowRules.Filter(Enumerate(pid), pid);
+
+    private static List<WindowsWindowCandidate> Enumerate(uint? onlyPid)
     {
         var raw = new List<WindowsWindowCandidate>();
         EnumWindows((hwnd, _) =>
         {
             uint owner;
             GetWindowThreadProcessId(hwnd, out owner);
-            if (owner != pid) return true;
+            if (onlyPid is { } wanted && owner != wanted) return true;
             bool visible = IsWindowVisible(hwnd);
             bool cloaked = DwmGetCloaked(hwnd, DwmwaCloaked, out var cloakedValue, sizeof(int)) == 0 && cloakedValue != 0;
             var rect = new RectNative();
@@ -256,7 +272,7 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
                 rect.Right - rect.Left, rect.Bottom - rect.Top, WindowTitle(hwnd)));
             return true;
         }, IntPtr.Zero);
-        return WindowsAppWindowRules.Filter(raw, pid);
+        return raw;
     }
 
     private static string? WindowTitle(IntPtr hwnd)

@@ -12,7 +12,7 @@ import kotlinx.serialization.cbor.Cbor
 /** Shared client/daemon wire protocol metadata for Spectre's agent-facing entrypoints. */
 @OptIn(ExperimentalSerializationApi::class)
 public object DaemonProtocol {
-    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 20)
+    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 21)
 
     public val cbor: Cbor = Cbor {
         ignoreUnknownKeys = true
@@ -104,6 +104,7 @@ public object DaemonProtocol {
     private fun appSessionVersion(request: DaemonRequest): DaemonProtocolVersion? =
         when (request) {
             is DaemonRequest.Open -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
+            DaemonRequest.ListApps -> versionFor(LIST_APPS_INTRODUCED_MINOR)
             is DaemonRequest.FindAppNode,
             is DaemonRequest.Act -> versionFor(APP_SELECTORS_INTRODUCED_MINOR)
             else -> null
@@ -228,6 +229,8 @@ public object DaemonProtocol {
     private const val APP_SESSIONS_INTRODUCED_MINOR: Int = 19
     /** App-session selectors, snapshot refs and `act` (#687/#688). */
     private const val APP_SELECTORS_INTRODUCED_MINOR: Int = 20
+    /** Listing processes that own windows (#696). */
+    private const val LIST_APPS_INTRODUCED_MINOR: Int = 21
 }
 
 @Serializable public data class DaemonProtocolVersion(public val major: Int, public val minor: Int)
@@ -293,6 +296,9 @@ public sealed interface DaemonRequest {
     public data class Detach(public override val sessionId: String) : SessionRequest
 
     @Serializable @SerialName("listSessions") public data object ListSessions : DaemonRequest
+
+    /** Lists processes that own visible windows, whether or not they run on a JVM. */
+    @Serializable @SerialName("listApps") public data object ListApps : DaemonRequest
 
     @Serializable
     @SerialName("listJvmProcesses")
@@ -605,6 +611,14 @@ public sealed interface DaemonResponse {
     public data class Sessions(public val sessions: List<DaemonSessionSummary>) : DaemonResponse
 
     @Serializable
+    @SerialName("apps")
+    public data class Apps(
+        public val apps: List<DaemonAppSummary>,
+        public val discovery: AppWindowDiscovery,
+        public val notes: List<String> = emptyList(),
+    ) : DaemonResponse
+
+    @Serializable
     @SerialName("jvmProcesses")
     public data class JvmProcesses(public val processes: List<DaemonJvmProcessSummary>) :
         DaemonResponse
@@ -799,6 +813,14 @@ public enum class DaemonCaptureSource {
     @SerialName("compose") Compose,
     @SerialName("accessibility") Accessibility,
 }
+
+/** A process that owns visible windows. [name] is its executable name, when it can be read. */
+@Serializable
+public data class DaemonAppSummary(
+    public val pid: Long,
+    public val name: String? = null,
+    public val windowTitles: List<String> = emptyList(),
+)
 
 @Serializable
 public data class DaemonJvmProcessSummary(public val pid: Long, public val displayName: String)

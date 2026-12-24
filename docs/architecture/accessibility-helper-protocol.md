@@ -301,6 +301,15 @@ proof that the still and the tree belong to the same window instance. On Windows
 retained UI Automation element succeed again after its HWND is destroyed and reused, and describe
 the new window (#695). macOS and X11 have no exact join. A matching title and frame is not proof.
 
+### Listing apps (`apps`)
+
+`{"id":3,"op":"apps"}` lists the processes that own visible windows. It needs no pinned process and
+binds nothing. The reply has `discovery`, `notes` and
+`"apps":[{"pid":42,"titles":["Main"]}]`. On Wayland `discovery` is `partial`: there is no window
+list, so only apps on the accessibility bus are shown, and a disabled bus fails with
+`accessibility-disabled`. Spectre never turns the bus on for this. On macOS, window titles need
+Screen Recording permission.
+
 ### Snapshot ids and app node refs
 
 A successful session `snapshot` response includes a `snapshotId` (monotonic for that helper

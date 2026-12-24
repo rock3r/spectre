@@ -136,10 +136,11 @@ internal constructor(
             is DaemonRequest.AccessibilityTree ->
                 error("accessibility tree must use handleAccessibilityTree() outside the monitor")
             is DaemonRequest.Attach -> error("attach must use attach() outside the monitor")
-            is DaemonRequest.Open -> error("open must use handleOpen() outside the monitor")
-            is DaemonRequest.FindAppNode ->
-                error("find app node must use appSessions.findNodes() outside the monitor")
-            is DaemonRequest.Act -> error("act must use appSessions.act() outside the monitor")
+            is DaemonRequest.Open,
+            DaemonRequest.ListApps,
+            is DaemonRequest.FindAppNode,
+            is DaemonRequest.Act ->
+                error("app-session requests must use handleAppOnly() outside the monitor")
             is DaemonRequest.Detach -> error("detach must use handleDetachOutsideLock")
             DaemonRequest.ListSessions ->
                 DaemonResponse.Sessions(
