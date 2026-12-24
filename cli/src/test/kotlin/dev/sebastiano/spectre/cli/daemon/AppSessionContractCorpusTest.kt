@@ -57,6 +57,7 @@ class AppSessionContractCorpusTest {
             for (request in requests) {
                 val error = assertIs<DaemonResponse.Error>(driver.handle(request), "$request")
                 assertEquals(DaemonErrorCode.UnsupportedForSession, error.code, "$request")
+                assertTrue(error.message.startsWith("unsupported-for-session: "), error.message)
             }
         }
     }
@@ -85,6 +86,7 @@ class AppSessionContractCorpusTest {
                 )
 
             assertEquals(AppSessionErrorCode.StaleRef.wireName, error.category)
+            assertTrue(error.message.startsWith("stale-ref: "), error.message)
         }
     }
 

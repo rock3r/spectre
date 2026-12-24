@@ -182,7 +182,7 @@ jobs:
           path = "cli/build/test-results/test/TEST-dev.sebastiano.spectre.cli.daemon.AppSessionContractCorpusTest.xml"
           suite = ET.parse(path).getroot()
           counts = {key: int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped")}
-          print(counts)
+          print("tests={tests} failures={failures} errors={errors} skipped={skipped}".format(**counts))
           bad = counts["failures"] + counts["errors"] + counts["skipped"]
           raise SystemExit(0 if counts["tests"] and not bad else 1)
           PY

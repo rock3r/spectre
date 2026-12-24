@@ -23,11 +23,13 @@ The guide walks through using Spectre end-to-end:
     fail-closed CI evidence for every Supported cell.
 14. **[CLI](cli.md)** — interactive `spectre` command and MCP server.
 15. **[Atomic capture](capture.md)** — window PNG + versioned tree for agents.
-16. **[Compose Hot Reload](hot-reload.md)** — optional reload settle wait and key
+16. **[App sessions](app-sessions.md)** — drive any app from outside, without a JVM.
+17. **[Accessibility tree](accessibility.md)** — read what a screen reader gets.
+18. **[Compose Hot Reload](hot-reload.md)** — optional reload settle wait and key
     invalidation when the target runs under HR (CLI/MCP only).
-17. **[IntelliJ-hosted Compose](intellij.md)** — Jewel-on-IntelliJ tool windows.
-18. **[Troubleshooting](troubleshooting.md)** — platform-specific gotchas.
-19. **[Traps and gotchas](traps.md)** — the mistakes that most often cost time, from CLI
+19. **[IntelliJ-hosted Compose](intellij.md)** — Jewel-on-IntelliJ tool windows.
+20. **[Troubleshooting](troubleshooting.md)** — platform-specific gotchas.
+21. **[Traps and gotchas](traps.md)** — the mistakes that most often cost time, from CLI
     attach to `xvfb-run` on CI.
 
 The `spectre` CLI bundles these pages: run `spectre guide`, or search them with

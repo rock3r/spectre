@@ -72,6 +72,8 @@ These are structural, not one-release accidents:
 | Input coordinator contention/recovery | Deterministic + forked process on every OS | Automated pre-tag as the `input-coord-*` cells (both entrypoints, fail-closed JUnit XML). Those all pass headless, so headed real-input contention is a **separate hard cell**, `input-coord-headed-robot` — automated too (Linux Xvfb, macOS and Windows desktops), with an operator signature only where no host can run it |
 | Agent Windows UI e2e | Opt-in only: `-Pspectre.agent.attachE2e.allowWindows=true` | Run that property on Mattone-class boxes |
 | Agent real-keyboard `typeText` and `pressKey` | Runs on CI (`CI=true`); **skipped** on developer machines | Add `-Pspectre.agent.realKeyboard=true` on an idle desktop |
+| App sessions on macOS (`find`, `act`, stills, recording) | Helper unit tests only; hosted runners cannot grant the permissions | **macOS** desktop with both helper permissions: run `AppSessionContractCorpusTest` with `-Dspectre.accesskit.fixture=<executable>` |
+| App sessions on a real app | AccessKit fixture on Linux Xvfb and Windows | Rune `kit-gallery` on **macOS, Windows and Linux**: open, find, act, still, recording and detach |
 | Agent **inject** attach | Linux + macOS e2e | **Windows** inject fixture (no preinstalled core) |
 | Launch-and-attach e2e | Linux + macOS | **Windows** direct `java` (and Gradle if claimed) |
 | CLI daemon + live fixture | Linux + macOS | **Windows** release-shaped CLI binary |

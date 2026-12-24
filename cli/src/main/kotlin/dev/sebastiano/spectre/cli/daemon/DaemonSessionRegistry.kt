@@ -813,7 +813,7 @@ internal fun appSessionError(exception: AppSessionException): DaemonResponse.Err
                 AppSessionErrorCode.UnsupportedForBinding -> DaemonErrorCode.UnsupportedForSession
                 else -> DaemonErrorCode.OperationFailed
             },
-        message = exception.message ?: exception.code.wireName,
+        message = "${exception.code.wireName}: ${exception.message}",
         category = exception.code.wireName,
     )
 

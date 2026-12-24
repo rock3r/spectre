@@ -29,8 +29,8 @@ the shape from `schemaVersion` alone.
 ## What is read
 
 The snapshot normalises native roles, names, values, states, and bounds while retaining the
-platform role and platform identifier. It is a read-only tree: finding
-or clicking accessibility nodes by selector is not part of this release.
+platform role and platform identifier. The snapshot itself is
+read-only; an [app session](app-sessions.md) can find nodes and act on them.
 
 Node `key` values prefer a path made from platform identifiers. Identifiers are not necessarily
 unique, so Spectre disambiguates repeated siblings and falls back to an index path where no
@@ -121,20 +121,6 @@ Native macOS, Windows, and Linux readers are tracked as **Not yet CI-executed** 
 pre-tag checks, but they are not CI evidence. Keep that state until an independent workflow has
 actually executed each native cell.
 
-## App-session selectors and references
+## Acting on the tree
 
-App-session `find` uses `--id` (the platform id, not a Compose testTag), `--role`, `--name`,
-`--state`, and `--window`. Every match is returned; repeated platform ids are expected (Rune
-reuses ids such as `opener`). `tree` and `find` include a snapshot-local display `key` and an
-opaque `ref`; `act` takes a `ref`, never a bare key, so two clients that read the same key in
-different snapshots act on their own live element. A `ref` expires on eviction, detach or helper
-restart (`stale-ref`), and a defunct element fails with `stale-node`.
-
-On Linux, `act` needs accessibility to stay on after the read. With
-`--allow-accessibility-enable`, Spectre switches it off again when the read ends. Apps built on
-AccessKit then drop their elements, so every later `act` fails with `stale-node`. Switch
-accessibility on for the desktop session first if you want to act on such an app.
-
-A provider can reuse an identity for a new element (Rune derives ids from element paths), and
-Spectre reports that limit rather than claiming to detect it. Cross-snapshot stale detection is
-follow-up work (#675).
+This page covers reading a tree. To find nodes and act on them, open an [app session](app-sessions.md).
