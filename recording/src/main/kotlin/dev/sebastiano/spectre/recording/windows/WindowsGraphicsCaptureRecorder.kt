@@ -63,6 +63,33 @@ internal constructor(
         return startWindow(window, windowOwnerPid, output, options, cropDevicePixels = cropDevice)
     }
 
+    /** Starts a recording of one window by exact HWND bits, validating its owner PID. */
+    public fun startWindowById(
+        windowId: Long,
+        windowOwnerPid: Long,
+        output: Path,
+        options: RecordingOptions,
+        cropInWindow: Rectangle? = null,
+    ): RecordingHandle {
+        require(windowId != 0L) { "windowId must be non-zero" }
+        validateOptions(options)
+        output.toAbsolutePath().parent?.let(Files::createDirectories)
+        val helperPath = helperExtractor.extract()
+        val argv =
+            WindowsGraphicsCaptureArguments(
+                    mode = WindowsGraphicsCaptureMode.Recording,
+                    source = WindowsGraphicsCaptureSource.Window,
+                    windowId = windowId,
+                    ownerPid = windowOwnerPid,
+                    crop = cropInWindow,
+                    output = output,
+                    fps = options.frameRate,
+                    captureCursor = options.captureCursor,
+                )
+                .toArgv(helperPath)
+        return startHelper(output, argv)
+    }
+
     private fun startWindow(
         window: TitledWindow,
         windowOwnerPid: Long,

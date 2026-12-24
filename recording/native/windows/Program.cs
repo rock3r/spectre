@@ -73,7 +73,23 @@ internal static class Program
         var ownerPid =
             options.OwnerPid ?? throw new ArgumentException("--owner-pid is required for window capture.");
         IntPtr hwnd;
-        if (options.Frame is { } frame)
+        if (options.WindowId is { } windowId)
+        {
+            hwnd = unchecked((IntPtr)windowId);
+            if (!IsWindow(hwnd))
+            {
+                Console.Error.WriteLine($"Window handle {windowId} is not a live window.");
+                return ExitWindowNotFound;
+            }
+            GetWindowThreadProcessId(hwnd, out var windowOwner);
+            if (windowOwner != (uint)ownerPid)
+            {
+                Console.Error.WriteLine(
+                    $"Window handle {windowId} is not owned by pid {ownerPid}.");
+                return ExitWindowNotFound;
+            }
+        }
+        else if (options.Frame is { } frame)
         {
             var matches = FindWindowsByFrameAndOwnerPid(frame, ownerPid);
             var described =
@@ -195,7 +211,13 @@ internal static class Program
             return "the window is no longer visible";
         }
 
-        if (options.Frame is { } frame)
+        if (options.WindowId is { } windowId)
+        {
+            if (hwnd != unchecked((IntPtr)windowId)) return "the window handle changed";
+            GetWindowThreadProcessId(hwnd, out var owner);
+            if (owner != (uint)(options.OwnerPid ?? 0)) return "the window owner changed";
+        }
+        else if (options.Frame is { } frame)
         {
             // Same lookup as the first one, so a second window that now shares the frame makes
             // the selector ambiguous instead of silently keeping the first window.

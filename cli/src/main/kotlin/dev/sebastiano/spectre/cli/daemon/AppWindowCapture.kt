@@ -8,6 +8,8 @@ import dev.sebastiano.spectre.recording.RecordingHandle
 import dev.sebastiano.spectre.recording.RecordingOptions
 import dev.sebastiano.spectre.recording.screencapturekit.ScreenCaptureKitRecorder
 import dev.sebastiano.spectre.recording.screencapturekit.ScreenCaptureKitScreenshotter
+import dev.sebastiano.spectre.recording.windows.WindowsGraphicsCaptureRecorder
+import dev.sebastiano.spectre.recording.windows.WindowsWindowScreenshotter
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.nio.file.Path
@@ -20,6 +22,7 @@ internal class AppWindowCapture(private val pid: Long) {
             try {
                 when {
                     isMacOs() -> ScreenCaptureKitScreenshotter().captureWindowById(nativeId, pid)
+                    isWindows() -> WindowsWindowScreenshotter().captureWindowById(nativeId, pid)
                     else -> LinuxNativeScreenshotter().captureWindowByXid(nativeId)
                 }
             } catch (exception: IllegalArgumentException) {
@@ -43,8 +46,19 @@ internal class AppWindowCapture(private val pid: Long) {
                         destination,
                         RecordingOptions(),
                     )
+            isWindows() ->
+                WindowsGraphicsCaptureRecorder()
+                    .startWindowById(
+                        nativeId,
+                        pid,
+                        destination,
+                        RecordingOptions(),
+                    )
             else -> LinuxX11Recorder().startWindowByXid(nativeId, destination, RecordingOptions())
         }
+
+    private fun isWindows(): Boolean =
+        System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
 
     private fun encodePng(image: BufferedImage): ByteArray {
         val bytes = ByteArrayOutputStream()
