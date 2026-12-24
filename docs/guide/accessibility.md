@@ -87,8 +87,9 @@ change and whether restoration succeeded.
 Release validation uses exact, real-reader results rather than a synthetic JSON substitute. Use
 the released AccessKit fixture under `fixtures/accesskit/` from the **same checkout** as the
 packaged CLI; do not substitute a fixture pinned to an older revision. Standalone packaged-CLI
-proofs measured 20 nodes by PID and 20–21 nodes by title on macOS, 21 nodes/two windows by PID and
-20 nodes/one window by title on Windows, and 14 nodes by both PID and title on Linux. A two-node
+proofs measured 26 nodes/two windows by PID and 25 nodes/one window by title on Windows, and 19 nodes
+by both PID and title on Linux. On macOS they measured 20 nodes by PID and 20–21 nodes by title
+before the fixture gained five controls; it has not been measured there since. A two-node
 budget on every platform must fail with the typed `limit-reached` result and a two-node partial
 snapshot. These checks use the fixture's
 official platform roles: AX `AXWindow`/`AXButton`/`AXCheckBox`/`AXTextField`, UIA
@@ -128,6 +129,11 @@ reuses ids such as `opener`). `tree` and `find` include a snapshot-local display
 opaque `ref`; `act` takes a `ref`, never a bare key, so two clients that read the same key in
 different snapshots act on their own live element. A `ref` expires on eviction, detach or helper
 restart (`stale-ref`), and a defunct element fails with `stale-node`.
+
+On Linux, `act` needs accessibility to stay on after the read. With
+`--allow-accessibility-enable`, Spectre switches it off again when the read ends. Apps built on
+AccessKit then drop their elements, so every later `act` fails with `stale-node`. Switch
+accessibility on for the desktop session first if you want to act on such an app.
 
 A provider can reuse an identity for a new element (Rune derives ids from element paths), and
 Spectre reports that limit rather than claiming to detect it. Cross-snapshot stale detection is

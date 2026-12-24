@@ -177,7 +177,7 @@ missing real-host result with fixture or recorded JSON output.
 ### macOS
 
 On a fresh physical macOS host, the signed helper read an AccessKit fixture as **20 nodes by PID**
-and the measured **20–21 nodes by title**, with a two-node bounded partial snapshot. It
+and the measured **20–21 nodes by title** (before the fixture gained five controls), with a two-node bounded partial snapshot. It
 distinguished both same-title owners and rejected a wrong-owner title constraint. Attached capture
 through the packaged stdio MCP path produced a real PNG and measured **30 AX nodes versus 21
 Compose nodes** in the current sample. Earlier diagnostics read stock Calculator as **35 nodes**
@@ -215,8 +215,8 @@ partial count, then exercise `window-id`, duplicate `window-title`, correct `pro
 
 ### Windows
 
-Existing physical-host UIA evidence reads the AccessKit fixture as **21 nodes** by PID/two windows
-and **20 nodes** by title/one window, with a typed two-node partial result. A fresh Character Map
+Existing physical-host UIA evidence reads the AccessKit fixture as **26 nodes** by PID/two windows
+and **25 nodes** by title/one window, with a typed two-node partial result. A fresh Character Map
 instance measured **313 nodes**. The attached current sample measured only **8 UIA nodes**
 (window chrome) versus **21 Compose nodes**, which is a Java-bridge limit rather than a blanket UIA
 reader claim.
@@ -243,7 +243,7 @@ and standard error concurrently; a large snapshot can otherwise fill a pipe befo
 ### Linux
 
 A cloud run through the real packaged AT-SPI helper and public MCP read the AccessKit fixture as
-**14 nodes by PID and title**, including a typed two-node partial result. This verifies that
+**19 nodes by PID and title**, including a typed two-node partial result. This verifies that
 AccessKit path only. A seated GTK/Wayland run and the Java ATK bridge remain under test; no claim
 for either path should be inferred from the cloud result. On GNOME Wayland, any bounds that are
 available remain window-relative as described above.

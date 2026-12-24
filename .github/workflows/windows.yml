@@ -153,6 +153,13 @@ jobs:
             -Fixture "fixtures\accesskit\target\release\spectre-accesskit-fixture.exe" `
             -Golden "fixtures\accesskit\golden\windows.json"
 
+      - name: Run accessibility actions on the live AccessKit fixture
+        shell: pwsh
+        run: |
+          python fixtures/accesskit/test_actions.py `
+            "$env:RUNNER_TEMP\spectre-helper\SpectreWindowCapture.exe" `
+            "fixtures\accesskit\target\release\spectre-accesskit-fixture.exe"
+
   check-windows:
     runs-on: windows-latest
     # 40-minute Gradle step + ≥15 minutes for setup and dump-jvm-stacks.sh.
