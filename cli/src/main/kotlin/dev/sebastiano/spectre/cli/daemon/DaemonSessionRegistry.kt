@@ -137,6 +137,7 @@ internal constructor(
                 error("accessibility tree must use handleAccessibilityTree() outside the monitor")
             is DaemonRequest.Attach -> error("attach must use attach() outside the monitor")
             is DaemonRequest.Open,
+            is DaemonRequest.LaunchApp,
             DaemonRequest.ListApps,
             is DaemonRequest.FindAppNode,
             is DaemonRequest.Act ->
@@ -629,6 +630,9 @@ internal constructor(
                     hotReload?.close()
                     session.automator.close()
                     session.awaitIdleWaits()
+                } catch (exception: IOException) {
+                    // One session that cannot be cleaned up must not keep the others open.
+                    System.err.println("[spectre-daemon] closing $sessionId: ${exception.message}")
                 } finally {
                     synchronized(this) {
                         if (detachingBySessionId[sessionId] === ownedGate) {

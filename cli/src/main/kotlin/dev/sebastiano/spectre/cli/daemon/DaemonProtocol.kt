@@ -12,7 +12,7 @@ import kotlinx.serialization.cbor.Cbor
 /** Shared client/daemon wire protocol metadata for Spectre's agent-facing entrypoints. */
 @OptIn(ExperimentalSerializationApi::class)
 public object DaemonProtocol {
-    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 21)
+    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 22)
 
     public val cbor: Cbor = Cbor {
         ignoreUnknownKeys = true
@@ -105,6 +105,7 @@ public object DaemonProtocol {
         when (request) {
             is DaemonRequest.Open -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
             DaemonRequest.ListApps -> versionFor(LIST_APPS_INTRODUCED_MINOR)
+            is DaemonRequest.LaunchApp -> versionFor(LAUNCH_APP_INTRODUCED_MINOR)
             is DaemonRequest.FindAppNode,
             is DaemonRequest.Act -> versionFor(APP_SELECTORS_INTRODUCED_MINOR)
             else -> null
@@ -231,6 +232,18 @@ public object DaemonProtocol {
     private const val APP_SELECTORS_INTRODUCED_MINOR: Int = 20
     /** Listing processes that own windows (#696). */
     private const val LIST_APPS_INTRODUCED_MINOR: Int = 21
+    /** Starting an app under a launcher and opening a session on it (#696). */
+    private const val LAUNCH_APP_INTRODUCED_MINOR: Int = 22
+}
+
+/** State of an app's accessibility tree when `launch --app` finished waiting for it. */
+@Serializable
+public enum class AppProviderState {
+    @SerialName("settled") Settled,
+    @SerialName("pending") Pending,
+    @SerialName("absent") Absent,
+    @SerialName("denied") Denied,
+    @SerialName("timeout") Timeout,
 }
 
 @Serializable public data class DaemonProtocolVersion(public val major: Int, public val minor: Int)
@@ -296,6 +309,26 @@ public sealed interface DaemonRequest {
     public data class Detach(public override val sessionId: String) : SessionRequest
 
     @Serializable @SerialName("listSessions") public data object ListSessions : DaemonRequest
+
+    /**
+     * Starts an app that Spectre owns and opens an app session on it. The app is stopped when that
+     * session is detached, when it is not ready within [timeoutMs], and when the daemon ends.
+     *
+     * @property environment added to the daemon's environment, normally the caller's own.
+     */
+    @Serializable
+    @SerialName("launchApp")
+    public data class LaunchApp(
+        public val command: List<String>,
+        public val directory: String? = null,
+        public val environment: Map<String, String> = emptyMap(),
+        public val timeoutMs: Long,
+        public val requireTree: Boolean = false,
+        public val runeReady: Boolean = false,
+    ) : DaemonRequest {
+        /** The environment can hold secrets, so it stays out of logs. */
+        override fun toString(): String = "LaunchApp(command=${command.firstOrNull()})"
+    }
 
     /** Lists processes that own visible windows, whether or not they run on a JVM. */
     @Serializable @SerialName("listApps") public data object ListApps : DaemonRequest
@@ -582,6 +615,24 @@ public sealed interface DaemonResponse {
     public data class Opened(
         public val sessionId: String,
         public val targetPid: Long,
+    ) : DaemonResponse
+
+    /**
+     * @property launchedPid the process Spectre started.
+     * @property targetPid the process that owns the window: [launchedPid] or a descendant.
+     * @property runeReady how a Rune app reported readiness, or null when that was not asked for.
+     */
+    @Serializable
+    @SerialName("appLaunched")
+    public data class AppLaunched(
+        public val sessionId: String,
+        public val launchedPid: Long,
+        public val targetPid: Long,
+        public val provider: AppProviderState,
+        public val providerDetail: String? = null,
+        public val runeReady: String? = null,
+        public val stdoutPath: String,
+        public val stderrPath: String,
     ) : DaemonResponse
 
     @Serializable

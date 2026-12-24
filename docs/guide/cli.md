@@ -277,6 +277,33 @@ Stdout/stderr from the launched process are captured to files; their paths are p
 success. Stage failures print a taxonomy error such as `[PROCESS_ALIVE]` with exit code and
 stderr excerpt. See [Troubleshooting](troubleshooting.md#launch-and-attach-harness).
 
+#### End-to-end: launch any app
+
+`spectre launch --app` starts an app that does not need a JVM and opens an app session on it.
+The command returns when a window is visible, so later commands can use the session ID.
+
+```shell
+SESSION=$(spectre launch --app --json -- ./my-app | jq -r .sessionId)
+spectre windows "$SESSION"
+spectre detach "$SESSION"   # also stops the app
+```
+
+- The session belongs to the process that owns the window. That can be a descendant of the
+  command, so the output has both `pid` and `launchedPid`.
+- `provider` (`tree=` in text output) gives the state of the accessibility tree: `settled`,
+  `pending`, `absent`, `denied` or `timeout`. `settled` means that two reads at least 250 ms apart
+  found the same number of nodes. The app can still change after that.
+- `--require-tree` makes the launch fail unless the tree is `settled`. Wayland needs this option,
+  because the tree is the only way to see windows there.
+- `--rune-ready` also waits until a [Rune](https://anoma.ly/rune/) app reports that its first
+  window is ready.
+- `--timeout-ms` limits the wait. The default is 30000.
+
+The app gets your current environment and directory. Spectre stops it, and every process it started
+in the same process group (Linux, macOS) or Job (Windows), when you detach, when the launch fails and
+when the daemon ends. Processes that move to another group are not stopped. On macOS, the app keeps
+running if its launcher process is killed with `SIGKILL`.
+
 ### Quick recipe (attach session)
 
 Scripts and agents should request `--json` where available.
@@ -330,6 +357,7 @@ Run `spectre <command> --help` for the installed option list.
 | `attach <pid>` | Attach daemon to target JVM; print session | `--json` → `id`, `sessionId`, `pid` |
 | `detach <session-id>` | End session; leftover capture report | `--json` includes `capturePaths`, `pruneCommand` |
 | `launch -- <cmd…>` | Start process, readiness, attach, teardown | `-C`, `--app-name`, `--once` (see above) |
+| `launch --app -- <cmd…>` | Start any app and open an app session on it | `-C`, `--require-tree`, `--rune-ready`, `--timeout-ms` 30000, `--json` |
 | `daemon status` | List live daemon sessions | `--json` → `sessions[]` with `id`, `sessionId`, `pid` |
 | `daemon kill` | Stop daemon; discard all sessions | `--json` |
 | `mcp` | Stdio MCP server over the shared daemon | No extra args; must not wrap stdout |

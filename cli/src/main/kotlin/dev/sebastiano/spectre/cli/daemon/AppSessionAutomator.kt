@@ -77,6 +77,8 @@ internal class AppSessionAutomator(
             targetPid = pinnedProcess.pid,
             windowIdentities = { error("app sessions select windows by native id") },
         ),
+    /** Set when Spectre started the app, which then ends with this session. */
+    private val launchedApp: AutoCloseable? = null,
 ) : DaemonSessionAutomator {
     private val closed = AtomicBoolean(false)
     private val windowCapture = AppWindowCapture(pinnedProcess.pid)
@@ -750,6 +752,8 @@ internal class AppSessionAutomator(
             recording.finalizeIfActive(liveSessionIds = emptySet())
         } finally {
             cancelHelper()
+            // Last, so a recording is finished while the app still runs.
+            launchedApp?.close()
         }
     }
 }
