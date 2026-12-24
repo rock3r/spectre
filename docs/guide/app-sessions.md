@@ -32,6 +32,10 @@ spectre detach "$SESSION"
 `open --window` limits the session to one window. It takes an index, `title:<exact title>` or
 `id:<native id>` from `windows`. If a title matches more than one window, the command fails and lists them.
 
+A session numbers windows in the order it first saw them, so an index stays with its window when another
+one comes to the front. When a window closes, the ones after it move up, so run `windows` again. While
+macOS captures a window, `windows` also lists a small system window titled `Window` for it.
+
 The MCP server has the same operations: `open`, `windows`, `accessibility_tree` with `session_id`,
 `find`, `act`, `screenshot`, `record_start`, `record_stop` and `detach`. `launch --app` and
 `ps --apps` are CLI commands only.
