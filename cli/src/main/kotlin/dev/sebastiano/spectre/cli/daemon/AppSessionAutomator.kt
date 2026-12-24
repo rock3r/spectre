@@ -253,7 +253,7 @@ internal class AppSessionAutomator(
                     role = request.role,
                     name = request.name,
                     states = request.states.toSet(),
-                    window = request.window ?: (sessionWindow as? SessionWindowKey.Resolved)?.key,
+                    window = request.window,
                 )
             } catch (exception: IllegalArgumentException) {
                 return FindResult.Error(
@@ -266,12 +266,15 @@ internal class AppSessionAutomator(
                     )
                 )
             }
+        val sessionWindowKey = (sessionWindow as? SessionWindowKey.Resolved)?.key
         val matches =
             snapshot.nodes.mapNotNull { node ->
                 val window =
                     snapshot.windows.firstOrNull { candidate ->
                         node.key == candidate.key || node.key.startsWith("${candidate.key}/")
                     } ?: return@mapNotNull null
+                if (sessionWindowKey != null && window.key != sessionWindowKey)
+                    return@mapNotNull null
                 val target = nodeSelectorTarget(node, window, snapshot.windows.indexOf(window))
                 if (!selector.matches(target)) return@mapNotNull null
                 node.copy(ref = refFor(snapshotId, window.key, node.key))

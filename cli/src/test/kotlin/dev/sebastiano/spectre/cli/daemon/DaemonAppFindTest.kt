@@ -96,6 +96,50 @@ class DaemonAppFindTest {
         assertEquals(null, partialNodeKeysFor(window = "title:Absent"))
     }
 
+    @Test
+    fun `session window is matched by provider key and not by another window's title`() {
+        val bounds = AccessibilityRect(0, 0, 10, 10)
+        val snapshot =
+            AccessibilitySnapshot(
+                schemaVersion = 2,
+                source = "os-accessibility",
+                capturedAt = "now",
+                windows =
+                    listOf(
+                        AccessibilityWindow("w0", "Main", bounds, BoundsSpace.Screen),
+                        AccessibilityWindow("w1", "w0", bounds, BoundsSpace.Screen),
+                    ),
+                nodes =
+                    listOf(
+                        node("w0/root", null, "group", "Main root"),
+                        node("w1/root", null, "group", "Other root"),
+                    ),
+            )
+        val registry =
+            DaemonSessionRegistry(
+                hotReloadSessionFactory = { null },
+                attachAutomator = { TestDaemonSessionAutomator() },
+                appSessionBackendFactory = {
+                    FakeAppSessionBackend(
+                        snapshotAction = { _, _, _, _, _ ->
+                            AccessibilitySnapshotResponse.Success(snapshot)
+                        }
+                    )
+                },
+            )
+        val opened =
+            assertIs<DaemonResponse.Opened>(
+                registry.handle(DaemonRequest.Open(pid = 44, window = "title:Main"))
+            )
+        val found =
+            assertIs<DaemonResponse.AppNodes>(
+                registry.handle(
+                    DaemonRequest.FindAppNode(sessionId = opened.sessionId, role = "group")
+                )
+            )
+        assertEquals(listOf("w0/root"), found.nodes.map { it.key })
+    }
+
     private fun partialNodeKeysFor(window: String): List<String>? {
         val bounds = AccessibilityRect(0, 0, 10, 10)
         val partial =
