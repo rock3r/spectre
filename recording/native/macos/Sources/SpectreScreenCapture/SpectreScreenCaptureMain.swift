@@ -8,6 +8,7 @@ enum SpectreScreenCapture {
     /// `DispatchGroup.wait()` parking for normal modes).
     static func main() async {
         let argv = CommandLine.arguments
+        HelperRelay.runIfNeeded(argv)
         if argv.dropFirst() == ["accessibility-snapshot"] {
             exit(AccessibilitySnapshotCommand.run())
         }
