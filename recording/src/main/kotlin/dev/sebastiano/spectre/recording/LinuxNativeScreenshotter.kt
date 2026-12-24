@@ -111,6 +111,29 @@ internal constructor(
         )
     }
 
+    /**
+     * Captures the X11 client window with native [xid], regardless of which process owns it. Fails
+     * clearly when the window is missing, iconified/withdrawn, or on Wayland.
+     */
+    public fun captureWindowByXid(xid: Long): BufferedImage {
+        require(!isWayland()) {
+            "LinuxNativeScreenshotter.captureWindowByXid is X11-only; Wayland has no XID capture"
+        }
+        require(xid != 0L) { "window xid must be non-zero" }
+        return capture(
+            Command.Screenshot(
+                backend = CaptureBackend.X11,
+                target = CaptureTarget.WINDOW,
+                displayName = displayNameProvider()?.takeIf { it.isNotBlank() },
+                windowXid = xid,
+                cursorMode = CursorMode.HIDDEN,
+                region = Rectangle(0, 0, 1, 1).toProtocolRegion(),
+                screenSize = null,
+                output = tempPng().toAbsolutePath().toString(),
+            )
+        )
+    }
+
     override fun captureRegion(region: Rectangle): BufferedImage {
         val wayland = isWayland()
         if (wayland) return waylandRegionCapture(region)

@@ -402,11 +402,13 @@ internal constructor(
             if (session.automator is AppSessionAutomator) {
                 // Cancel the helper first; a stuck native call is killed and reported unknown by
                 // the in-flight request instead of holding detach for its deadline.
-                session.automator.close()
+                session.automator.cancelHelper()
                 session.awaitIdleAccessibility(APP_DETACH_ACCESSIBILITY_DRAIN_MS)
+                val finalized = session.automator.finalizeWithReport(sessionId, remainingLive)
+                session.automator.close()
                 hotReload?.close()
                 session.awaitIdleWaitsWithin(APP_DETACH_WAIT_DRAIN_MS)
-                return CaptureSessionReport.forDetach(sessionId, finalizedRecordingPath = null)
+                return CaptureSessionReport.forDetach(sessionId, finalized)
             }
             session.awaitIdleAccessibility()
             // Finalize while other sessions remain known live (#185); then close so in-flight waits
@@ -416,17 +418,7 @@ internal constructor(
             hotReload?.close()
             session.automator.close()
             session.awaitIdleWaits()
-            return CaptureSessionReport.forDetach(
-                    sessionId,
-                    finalizedRecordingPath = finalized?.takeIf { it.error == null }?.outputPath,
-                )
-                .also {
-                    it.diagnostics = finalized?.diagnostics
-                    it.recordingError =
-                        finalized?.error?.let { error ->
-                            "Could not finalize ${finalized.outputPath}: $error"
-                        }
-                }
+            return CaptureSessionReport.forDetach(sessionId, finalized)
         } finally {
             RequestDiagnostics.forget(sessionId)
             synchronized(this) {
@@ -619,8 +611,12 @@ internal constructor(
                 val hotReload = session.retire()
                 try {
                     if (session.automator is AppSessionAutomator) {
-                        session.automator.close()
+                        session.automator.cancelHelper()
                         session.awaitIdleAccessibility(APP_DETACH_ACCESSIBILITY_DRAIN_MS)
+                        session.automator
+                            .finalizeWithReport(session.sessionId, emptySet())
+                            ?.let(recordingOutcomes::add)
+                        session.automator.close()
                         hotReload?.close()
                         session.awaitIdleWaitsWithin(APP_DETACH_WAIT_DRAIN_MS)
                         return@forEach

@@ -221,8 +221,6 @@ class DaemonAppSessionTest {
                 DaemonRequest.AllNodes(sessionId) to "allNodes",
                 DaemonRequest.FindByTestTag(sessionId, "tag") to "findByTestTag",
                 DaemonRequest.Click(sessionId, "w0/root") to "click",
-                DaemonRequest.Screenshot(sessionId) to "screenshot",
-                DaemonRequest.StartRecording(sessionId) to "startRecording",
                 DaemonRequest.WaitForNode(sessionId, tag = "never") to "waitForNode",
                 DaemonRequest.WaitForReloadSettled(sessionId) to "waitForReloadSettled",
             )

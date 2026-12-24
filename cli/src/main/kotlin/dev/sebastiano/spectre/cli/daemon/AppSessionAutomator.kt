@@ -14,9 +14,15 @@ import dev.sebastiano.spectre.core.app.PinnedProcess
 import dev.sebastiano.spectre.core.app.ProviderFrameId
 import dev.sebastiano.spectre.core.app.SnapshotRef
 import dev.sebastiano.spectre.core.app.WindowBinding
+import dev.sebastiano.spectre.recording.LinuxNativeScreenshotter
+import dev.sebastiano.spectre.recording.LinuxX11Recorder
+import dev.sebastiano.spectre.recording.RecordingOptions
 import dev.sebastiano.spectre.recording.RecordingResult
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.imageio.ImageIO
 
 /** Parsed `open --window` selector for an app-session window. */
 internal sealed interface AppWindowSelector {
@@ -71,6 +77,12 @@ internal class AppSessionAutomator(
     val pinnedProcess: PinnedProcess,
     private val backend: AppSessionBackend,
     private val windowSelector: AppWindowSelector?,
+    private val recording: DaemonSessionRecording =
+        DaemonSessionRecording(
+            sessionId = sessionId,
+            targetPid = pinnedProcess.pid,
+            windowIdentities = { error("app sessions select windows by native id") },
+        ),
 ) : DaemonSessionAutomator {
     private val closed = AtomicBoolean(false)
 
@@ -649,8 +661,69 @@ internal class AppSessionAutomator(
 
     override fun focusWindow(nodeKey: String): Unit = unsupported("focusWindow")
 
-    override fun screenshot(windowIndex: Int?, surfaceId: String?, fullscreen: Boolean): ByteArray =
-        unsupported("screenshot")
+    override fun screenshot(windowIndex: Int?, surfaceId: String?, fullscreen: Boolean): ByteArray {
+        if (fullscreen) unsupported("fullscreen screenshot")
+        if (surfaceId != null) {
+            throw AppSessionException(
+                AppSessionErrorCode.UnsupportedForBinding,
+                "app sessions have no Compose surfaces; select a window instead of a surface id",
+            )
+        }
+        val xid = resolveNativeXid(windowIndex ?: 0)
+        val image =
+            try {
+                LinuxNativeScreenshotter().captureWindowByXid(xid)
+            } catch (exception: IllegalArgumentException) {
+                // Thrown before any capture, for example on Wayland, which has no XID capture.
+                throw AppSessionException(
+                    AppSessionErrorCode.UnsupportedForBinding,
+                    exception.message ?: "this window cannot be captured by its native id",
+                    exception,
+                )
+            }
+        return encodePng(image)
+    }
+
+    private fun encodePng(image: BufferedImage): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        check(ImageIO.write(image, "png", bytes)) { "PNG encoder is unavailable" }
+        return bytes.toByteArray()
+    }
+
+    private fun resolveNativeXid(windowIndex: Int): Long {
+        val windows =
+            try {
+                backend.windows(pinnedProcess).windows
+            } catch (exception: IOException) {
+                throw AppSessionException(
+                    AppSessionErrorCode.UnsupportedForBinding,
+                    "cannot resolve native window binding: ${exception.message ?: "helper failed"}",
+                    exception,
+                )
+            }
+        val chosen =
+            when (val selector = windowSelector) {
+                null -> windows.getOrNull(windowIndex)
+                is AppWindowSelector.Index -> windows.getOrNull(selector.index)
+                is AppWindowSelector.Title -> windows.singleOrNull { it.title == selector.title }
+                is AppWindowSelector.NativeId -> windows.singleOrNull { it.nativeId == selector.id }
+            }
+                ?: throw AppSessionException(
+                    AppSessionErrorCode.UnsupportedForBinding,
+                    "the selected window has no native-window binding",
+                )
+        if ("native-window" !in chosen.bindings) {
+            throw AppSessionException(
+                AppSessionErrorCode.UnsupportedForBinding,
+                "the selected window has no native-window binding",
+            )
+        }
+        return chosen.nativeId?.toLongOrNull()?.takeIf { it != 0L }
+            ?: throw AppSessionException(
+                AppSessionErrorCode.UnsupportedForBinding,
+                "the native window binding has no usable X11 XID",
+            )
+    }
 
     override fun capture(windowIndex: Int): AtomicCaptureResult = unsupported("capture")
 
@@ -658,16 +731,38 @@ internal class AppSessionAutomator(
         outputPath: String?,
         windowIndex: Int,
         fullscreen: Boolean,
-    ): String = unsupported("startRecording")
+    ): String {
+        if (fullscreen) {
+            throw AppSessionException(
+                AppSessionErrorCode.UnsupportedForBinding,
+                "fullscreen recording is not offered for app sessions",
+            )
+        }
+        val xid = resolveNativeXid(windowIndex)
+        return recording.startWith(outputPath) { destination ->
+            LinuxX11Recorder().startWindowByXid(xid, destination, RecordingOptions())
+        }
+    }
 
     override fun stopRecording(liveSessionIds: Set<String>): RecordingResult =
-        unsupported("stopRecording")
+        recording.stop(liveSessionIds)
 
-    override fun recordingStatus(): RecordingStatus = RecordingStatus(active = false)
+    override fun recordingStatus(): RecordingStatus = recording.status()
 
-    override fun finalizeRecording(remainingLiveSessionIds: Set<String>): RecordingResult? = null
+    override fun finalizeRecording(remainingLiveSessionIds: Set<String>): RecordingResult? =
+        recording.finalizeIfActive(remainingLiveSessionIds)
+
+    /** Stops the accessibility helper so a stuck call ends. A recording keeps running. */
+    fun cancelHelper() {
+        if (closed.compareAndSet(false, true)) backend.close()
+    }
 
     override fun close() {
-        if (closed.compareAndSet(false, true)) backend.close()
+        try {
+            // The registry finalizes first with the real live sessions; this covers other callers.
+            recording.finalizeIfActive(liveSessionIds = emptySet())
+        } finally {
+            cancelHelper()
+        }
     }
 }

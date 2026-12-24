@@ -112,6 +112,8 @@ pub struct StartCommand {
     pub window_owner_pid: Option<u32>,
     #[serde(default)]
     pub window_frame: Option<Region>,
+    #[serde(default)]
+    pub window_xid: Option<u64>,
     pub cursor_mode: CursorMode,
     pub frame_rate: u32,
     pub region: Region,
@@ -140,6 +142,8 @@ pub struct ScreenshotCommand {
     /// [window_title].
     #[serde(default)]
     pub window_frame: Option<Region>,
+    #[serde(default)]
+    pub window_xid: Option<u64>,
     /// Process that owns the target window. X11 title and frame selectors require a matching
     /// `_NET_WM_PID` on the candidate.
     #[serde(default)]

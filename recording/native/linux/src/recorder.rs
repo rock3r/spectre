@@ -56,6 +56,7 @@ fn run_wayland(start: StartCommand, events: mpsc::Sender<Event>) -> Result<()> {
         &start.source_types,
         start.window_frame.is_some()
             || start.window_title.is_some()
+            || start.window_xid.is_some()
             || start.window_owner_pid.is_some(),
     )?;
     // 1. Portal handshake — first call within a session pops the user's "share your screen"
@@ -314,21 +315,29 @@ fn run_x11(start: StartCommand, events: mpsc::Sender<Event>) -> Result<()> {
             [start.region.x, start.region.y],
         ),
         CaptureTarget::Window => {
-            let resolved = match (start.window_title.clone(), start.window_frame) {
-                (Some(title), None) => crate::x11_window::find_window_by_title(
+            let resolved = match (
+                start.window_title.clone(),
+                start.window_frame,
+                start.window_xid,
+            ) {
+                (Some(title), None, None) => crate::x11_window::find_window_by_title(
                     start.display_name.as_deref(),
                     &title,
                     start.window_owner_pid,
                 )
                 .with_context(|| format!("resolving X11 window title {title:?}"))?,
-                (None, Some(frame)) => crate::x11_window::find_window_by_frame(
+                (None, Some(frame), None) => crate::x11_window::find_window_by_frame(
                     start.display_name.as_deref(),
                     frame,
                     start.window_owner_pid,
                 )
                 .context("resolving X11 recording window by frame")?,
+                (None, None, Some(xid)) => {
+                    crate::x11_window::resolve_xid_window(start.display_name.as_deref(), xid)
+                        .with_context(|| format!("resolving X11 window_xid {xid:#x}"))?
+                }
                 _ => anyhow::bail!(
-                    "X11 window recording requires exactly one of window_title or window_frame"
+                    "X11 window recording requires exactly one of window_title, window_frame or window_xid"
                 ),
             };
             eprintln!(

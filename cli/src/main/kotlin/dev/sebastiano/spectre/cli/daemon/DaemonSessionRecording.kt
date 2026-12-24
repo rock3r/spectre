@@ -87,7 +87,23 @@ internal class DaemonSessionRecording(
     private var captureDirectory: Path? = null
     private var ledgerExplicitOutDir: Boolean = false
 
-    fun start(outputPath: String?, windowIndex: Int, fullscreen: Boolean = false): String {
+    fun start(outputPath: String?, windowIndex: Int, fullscreen: Boolean = false): String =
+        startWith(outputPath) { destination ->
+            if (fullscreen) {
+                startFullscreenRecorder(destination)
+            } else {
+                val identity = requireRecordableIdentity(windowIndex)
+                val title = requireNonBlankTitle(identity)
+                requireUniqueTitle(title, identity.index)
+                startWindowRecorder(identity, title, destination)
+            }
+        }
+
+    /**
+     * Runs [startRecorder] with the shared output allocation. [stop] then does the shared ledger
+     * and retention bookkeeping, whichever recorder was used.
+     */
+    fun startWith(outputPath: String?, startRecorder: (Path) -> RecordingHandle): String {
         if (recording != null) {
             throw IOException("a recording is already in progress for this session")
         }
@@ -95,16 +111,7 @@ internal class DaemonSessionRecording(
         val (destination, directory, explicit) = resolveOutput(outputPath)
         destination.parent?.let { Files.createDirectories(it) }
         return try {
-            val handle =
-                if (fullscreen) {
-                    startFullscreenRecorder(destination)
-                } else {
-                    val identity = requireRecordableIdentity(windowIndex)
-                    val title = requireNonBlankTitle(identity)
-                    requireUniqueTitle(title, identity.index)
-                    startWindowRecorder(identity, title, destination)
-                }
-            recording = handle
+            recording = startRecorder(destination)
             recordingOutput = destination
             captureDirectory = directory
             ledgerExplicitOutDir = explicit
