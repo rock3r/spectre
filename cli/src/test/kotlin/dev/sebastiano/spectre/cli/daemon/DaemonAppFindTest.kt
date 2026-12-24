@@ -90,6 +90,62 @@ class DaemonAppFindTest {
         assertTrue(byWindow.nodes.all { it.ref != null })
     }
 
+    @Test
+    fun `find restricts partial error snapshots to the selected window`() {
+        assertEquals(listOf("w1/root"), partialNodeKeysFor(window = "title:Second"))
+        assertEquals(null, partialNodeKeysFor(window = "title:Absent"))
+    }
+
+    private fun partialNodeKeysFor(window: String): List<String>? {
+        val bounds = AccessibilityRect(0, 0, 10, 10)
+        val partial =
+            AccessibilitySnapshot(
+                schemaVersion = 2,
+                source = "os-accessibility",
+                capturedAt = "now",
+                windows =
+                    listOf(
+                        AccessibilityWindow("w0", "First", bounds, BoundsSpace.Screen),
+                        AccessibilityWindow("w1", "Second", bounds, BoundsSpace.Screen),
+                    ),
+                nodes =
+                    listOf(
+                        node("w0/root", null, "group", "First root"),
+                        node("w1/root", null, "group", "Second root"),
+                    ),
+            )
+        val registry =
+            DaemonSessionRegistry(
+                hotReloadSessionFactory = { null },
+                attachAutomator = { TestDaemonSessionAutomator() },
+                appSessionBackendFactory = {
+                    FakeAppSessionBackend(
+                        snapshotAction = { _, _, _, _, _ ->
+                            AccessibilitySnapshotResponse.Failure(
+                                AccessibilityError(
+                                    AccessibilityErrorCode.LimitReached,
+                                    "limit reached",
+                                    partialSnapshot = partial,
+                                )
+                            )
+                        }
+                    )
+                },
+            )
+        val opened =
+            assertIs<DaemonResponse.Opened>(
+                registry.handle(DaemonRequest.Open(pid = 44, window = window))
+            )
+        val failure =
+            assertIs<DaemonResponse.AccessibilityErrorResult>(
+                registry.handle(
+                    DaemonRequest.FindAppNode(sessionId = opened.sessionId, role = "group")
+                )
+            )
+        assertEquals(AccessibilityErrorCode.LimitReached, failure.error.code)
+        return failure.error.partialSnapshot?.nodes?.map { it.key }
+    }
+
     private fun registry(): DaemonSessionRegistry =
         DaemonSessionRegistry(
             hotReloadSessionFactory = { null },

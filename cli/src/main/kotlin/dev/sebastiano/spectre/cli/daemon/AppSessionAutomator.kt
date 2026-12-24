@@ -232,7 +232,8 @@ internal class AppSessionAutomator(
                 request.timeoutMs,
                 request.allowAccessibilityEnable,
             )
-        if (load is SnapshotLoad.Failed) return FindResult.Error(load.response)
+        if (load is SnapshotLoad.Failed)
+            return FindResult.Error(restrictPartial(load.response, request))
         val loaded = load as SnapshotLoad.Loaded
         val snapshot = loaded.snapshot
         val snapshotId = loaded.snapshotId
@@ -276,6 +277,22 @@ internal class AppSessionAutomator(
                 node.copy(ref = refFor(snapshotId, window.key, node.key))
             }
         return FindResult.Nodes(matches)
+    }
+
+    /** Keeps nodes outside the session's selected window out of partial error snapshots. */
+    private fun restrictPartial(
+        response: DaemonResponse,
+        request: DaemonRequest.FindAppNode,
+    ): DaemonResponse {
+        if (response !is DaemonResponse.AccessibilityErrorResult || windowSelector == null) {
+            return response
+        }
+        val partial = response.error.partialSnapshot ?: return response
+        val key = (resolveSessionWindowKey(partial, request) as? SessionWindowKey.Resolved)?.key
+        val window = partial.windows.firstOrNull { it.key == key }
+        return DaemonResponse.AccessibilityErrorResult(
+            response.error.copy(partialSnapshot = window?.let { filterSnapshot(partial, it) })
+        )
     }
 
     private sealed interface SessionWindowKey {
