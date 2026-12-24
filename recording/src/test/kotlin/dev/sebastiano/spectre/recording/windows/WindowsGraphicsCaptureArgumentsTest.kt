@@ -10,6 +10,24 @@ import kotlin.test.assertTrue
 class WindowsGraphicsCaptureArgumentsTest {
 
     @Test
+    fun `window arguments reject an invalid or combined window id`() {
+        for ((id, title) in listOf(0L to null, 4711L to "Spectre")) {
+            assertFailsWith<IllegalArgumentException> {
+                WindowsGraphicsCaptureArguments(
+                    mode = WindowsGraphicsCaptureMode.Screenshot,
+                    source = WindowsGraphicsCaptureSource.Window,
+                    title = title,
+                    windowId = id,
+                    ownerPid = 9,
+                    output = Path.of("out.png"),
+                    fps = 30,
+                    captureCursor = false,
+                )
+            }
+        }
+    }
+
+    @Test
     fun `recording argv includes mode title owner pid cursor fps and output`() {
         val helper = Path.of("C:/tools/spectre-window-capture.exe")
         val output = Path.of("C:/tmp/out.mp4")

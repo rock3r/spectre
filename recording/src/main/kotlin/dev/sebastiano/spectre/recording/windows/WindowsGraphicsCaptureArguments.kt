@@ -61,7 +61,7 @@ internal data class WindowsGraphicsCaptureArguments(
                 }
                 windowId?.let { require(it != 0L) { "windowId must be non-zero" } }
                 if (title != null) {
-                    require(!title.isNullOrBlank()) { "title must not be blank" }
+                    require(title.isNotBlank()) { "title must not be blank" }
                 }
                 require(ownerPid != null && ownerPid > 0) {
                     "ownerPid must be positive, was $ownerPid"

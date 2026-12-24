@@ -25,6 +25,17 @@ import kotlin.test.assertTrue
 class WindowsStillSessionsTest {
 
     @Test
+    fun `captureWindowById selects by window handle and owner`() {
+        val factory = StillsProcessFactory { StillsHelper(frames = listOf(frame())) }
+
+        screenshotter(factory).captureWindowById(4711L, 4242L)
+
+        val argv = factory.started.single()
+        assertContainsSequence(argv, listOf("--window-id", "4711", "--owner-pid", "4242"))
+        assertTrue("--title" !in argv && "--frame-x" !in argv, "argv: $argv")
+    }
+
+    @Test
     fun `repeated stills of one window reuse one helper process`() {
         val factory = StillsProcessFactory { StillsHelper(frames = listOf(frame(), frame())) }
         val screenshotter = screenshotter(factory)

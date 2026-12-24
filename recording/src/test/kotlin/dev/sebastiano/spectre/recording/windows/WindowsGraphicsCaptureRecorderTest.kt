@@ -68,6 +68,18 @@ class WindowsGraphicsCaptureRecorderTest {
     }
 
     @Test
+    fun `startWindowById sends the window handle and its owner`() {
+        withWindowsRecorder { _, recorder, factory, output ->
+            recorder.startWindowById(4711, 1342, output, RecordingOptions())
+
+            val args = factory.lastArgv.drop(1).chunked(2).associate { it.first() to it.last() }
+            assertEquals("4711", args["--window-id"])
+            assertEquals("1342", args["--owner-pid"])
+            assertFalse("--title" in args)
+        }
+    }
+
+    @Test
     fun `public recording routes preserve the owner and device frame independently of crop`() {
         withWindowsRecorder { router, _, factory, output ->
             val window = FramedWindow(Rectangle(5, 10, 100, 80), Rectangle(-80, 20, 200, 160))
