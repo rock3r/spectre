@@ -3,7 +3,8 @@ name: spectre
 description: >
   Use when writing, debugging, or reviewing UI automation that drives a real on-screen Compose Desktop or
   IntelliJ/Jewel window with Spectre (`dev.sebastiano.spectre.*`, `ComposeAutomator`, `RobotDriver`, `AgentAttach`,
-  `findByTestTag`, `waitForNode`, or `spectre`). Not for off-screen `runComposeUiTest`/`createComposeRule`.
+  `findByTestTag`, `waitForNode`, or `spectre`), or when driving any other desktop app (Rust, C++, Swift, no JVM)
+  from outside with `spectre open`, `launch --app`, `find` and `act`. Not for off-screen `runComposeUiTest`/`createComposeRule`.
 ---
 
 # Spectre
@@ -178,8 +179,35 @@ black captures as TCC).
 
 ### CLI attach workflow and advanced entry points
 
-For an application that Spectre must not or cannot JVM-attach to, read the native accessibility
-tree that a screen reader receives:
+#### Any other app: app sessions
+
+For an app without a JVM, or one that must not be attached to, open an app session. It uses the app's
+windows and OS accessibility tree (`spectre guide app-sessions`):
+
+```shell
+SESSION=$(spectre launch --app --json -- ./my-app | jq -r .sessionId)  # detach also stops the app
+SESSION=$(spectre open --pid <pid> --json | jq -r .sessionId)          # detach leaves it running; pids: ps --apps
+spectre a11y tree --session "$SESSION"
+REF=$(spectre find "$SESSION" --role checkbox --name "Receive updates" --json | jq -r '.nodes[0].ref')
+spectre act "$SESSION" "$REF" toggle
+spectre screenshot "$SESSION" --window 0 --output ./window.png
+```
+
+- `find` returns every match, and `id` can repeat. Check that there is one match before you act.
+- `act` takes a `ref`, never a `key`. On `stale-ref` or `stale-node`, and after any UI change, run `find` again.
+- `act` exits with 0 even when nothing was sent. Read `submission` and `effect`. `none` means that the
+  element is disabled or lacks the action. `unknown` means that it may still happen: read the state, do not repeat it.
+- Actions: `press`, `toggle`, `focus`, `set-value`, `increment`, `decrement`, `expand`, `collapse`,
+  `scroll-into-view`, `show-menu`. They are accessibility actions, not mouse or key input.
+- `click`, `type`, `press-key`, `tree`, `capture`, test tags and `wait-*` are refused with
+  `unsupported-for-session` or `unsupported-for-binding`. Do not work around this with desktop input.
+- MCP has `open`, `find`, `act`, `windows`, `screenshot`, `record_start` and `accessibility_tree` with
+  `session_id`. `launch --app` and `ps --apps` are CLI only.
+- On Linux, `act` needs accessibility switched on for the desktop session. The one-read opt-in below is not enough.
+
+#### Read a tree without a session
+
+`a11y tree` can also read the tree that a screen reader receives from a process or window directly:
 
 ```shell
 spectre a11y tree --pid <pid>
@@ -200,6 +228,8 @@ box`, and `entry` (normalised as `window`, `button`, `checkbox`, and `entry`); n
 `entry` as raw `text`, infer a disabled state, or invent a value from another source. On Windows,
 the framework-dependent helper requires the .NET 8 Desktop Runtime and a same-architecture public
 Windows App Runtime 1.8 installation; the CBS system package alone is insufficient.
+
+#### Attach to a JVM
 
 `spectre attach <pid>` attaches to a same-user JDK 21+ JVM (injecting core automatically when `spectre-core` is absent):
 
