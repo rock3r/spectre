@@ -12,7 +12,8 @@ internal sealed record WindowsWindowCandidate(
     bool Cloaked,
     int Width,
     int Height,
-    string? Title);
+    string? Title,
+    bool Undrawn = false);
 
 internal sealed record WindowsAppWindow(
     IntPtr Handle,
@@ -26,6 +27,21 @@ internal sealed record WindowsWindowOwner(uint Pid, IReadOnlyList<string> Titles
 
 internal static class WindowsAppWindowRules
 {
+    private const long ExTransparent = 0x20;
+    private const long ExToolWindow = 0x80;
+    private const long ExLayered = 0x80000;
+    private const long ExNoActivate = 0x08000000;
+    private const long EventWindowStyles = ExTransparent | ExToolWindow | ExLayered | ExNoActivate;
+
+    /// <summary>
+    /// winit gives every app an event window that counts as visible, so that it gets paint messages,
+    /// but is never drawn: it is layered and never sets its layer attributes. It exists before the
+    /// app's own window. An untitled click-through overlay that uses UpdateLayeredWindow reports the
+    /// same, so it is left out too.
+    /// </summary>
+    public static bool IsUndrawn(long extendedStyle, bool hasLayerAttributes, string? title) =>
+        (extendedStyle & EventWindowStyles) == EventWindowStyles && !hasLayerAttributes && title is null;
+
     public static List<WindowsWindowOwner> Owners(IReadOnlyCollection<WindowsWindowCandidate> candidates) =>
         candidates.Select(candidate => candidate.OwnerPid).Distinct().Order()
             .Select(pid => (pid, windows: Filter(candidates, pid)))
@@ -41,6 +57,7 @@ internal static class WindowsAppWindowRules
             candidate.OwnerPid == pinnedPid &&
             candidate.Visible &&
             !candidate.Cloaked &&
+            !candidate.Undrawn &&
             candidate.Width > 0 &&
             candidate.Height > 0).ToList();
 }
@@ -92,6 +109,7 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
     private const uint PmRemove = 0x0001;
     private const int DwmwaExtendedFrameBounds = 9;
     private const int DwmwaCloaked = 14;
+    private const int GwlExStyle = -20;
 
     private delegate void WinEventDelegate(IntPtr hook, uint eventType, IntPtr hwnd,
         int idObject, int idChild, uint eventThread, uint eventTime);
@@ -147,6 +165,12 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int GetWindowTextLength(IntPtr hwnd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint colorKey, out byte alpha, out uint flags);
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -268,8 +292,11 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
             bool cloaked = DwmGetCloaked(hwnd, DwmwaCloaked, out var cloakedValue, sizeof(int)) == 0 && cloakedValue != 0;
             var rect = new RectNative();
             GetWindowRect(hwnd, out rect);
+            var title = WindowTitle(hwnd);
+            var undrawn = WindowsAppWindowRules.IsUndrawn(GetWindowLongPtr(hwnd, GwlExStyle).ToInt64(),
+                GetLayeredWindowAttributes(hwnd, out uint _, out byte _, out uint _), title);
             raw.Add(new WindowsWindowCandidate(hwnd, owner, visible, cloaked,
-                rect.Right - rect.Left, rect.Bottom - rect.Top, WindowTitle(hwnd)));
+                rect.Right - rect.Left, rect.Bottom - rect.Top, title, undrawn));
             return true;
         }, IntPtr.Zero);
         return raw;

@@ -3,6 +3,28 @@ using Xunit;
 public sealed class AppWindowsTests
 {
     [Fact]
+    public void AWindowThatIsNeverDrawnIsNotAnAppWindow()
+    {
+        var owners = WindowsAppWindowRules.Owners(new[]
+        {
+            new WindowsWindowCandidate((IntPtr)1, 42, Visible: true, Cloaked: false, 16, 16, null, Undrawn: true),
+        });
+
+        Assert.Empty(owners);
+    }
+
+    // 0x080800A0 is the extended style of winit's "Winit Thread Event Target" window, as measured.
+    [Theory]
+    [InlineData(0x080800A0, false, null, true)]
+    [InlineData(0x080800A0, true, null, false)]
+    [InlineData(0x080800A0, false, "Overlay", false)]
+    [InlineData(0x00080000, false, null, false)]
+    [InlineData(0x00040110, false, null, false)]
+    public void OnlyAnUntitledEventWindowWithoutLayerAttributesIsUndrawn(
+        long extendedStyle, bool hasLayerAttributes, string? title, bool expected) =>
+        Assert.Equal(expected, WindowsAppWindowRules.IsUndrawn(extendedStyle, hasLayerAttributes, title));
+
+    [Fact]
     public void SixHwndRuneCaseKeepsOnlyTheVisibleUncloakedAppWindow()
     {
         var candidates = new[]
