@@ -144,6 +144,20 @@ public sealed class AccessibilityActionTests
         }
     }
 
+    [Fact]
+    public void PressSelectsAControlThatCannotBeInvoked()
+    {
+        var radio = new FakeElement { IsSelected = false };
+        Assert.Equal(new("complete", "observed"), Run("press", radio));
+        Assert.Equal(["select"], radio.Sent);
+        Assert.Equal(AccessibilityActionOutcome.AlreadyDone, Run("press", radio));
+        Assert.Equal(["select"], radio.Sent);
+
+        var both = new FakeElement { CanInvoke = true, IsSelected = false };
+        Run("press", both);
+        Assert.Equal(["invoke"], both.Sent);
+    }
+
     private sealed class FakeReader(object live) : IAccessibilityTreeReader
     {
         public IReadOnlyList<AccessibilityWindowData> Read(AccessibilityTarget target, AccessibilityReadLimits limits) =>
@@ -162,6 +176,7 @@ public sealed class AccessibilityActionTests
         public bool IsEnabled { get { OnRead(); return enabled; } set => enabled = value; }
         public bool CanInvoke { get; set; }
         public bool IgnoresExpansion { get; set; }
+        public bool? IsSelected { get; set; }
         public bool CanScrollIntoView { get; set; }
         public bool CanFocus { get; set; }
         public bool HasFocus { get; set; }
@@ -171,6 +186,7 @@ public sealed class AccessibilityActionTests
         public AccessibilityRange? EditableRange { get; set; }
         public void Invoke() => Send("invoke");
         public void Toggle() => Send("toggle");
+        public void Select() { Send("select"); IsSelected = true; }
         public void SetExpanded(bool expanded) { Send("expanded"); if (!IgnoresExpansion) Expansion = expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed; }
         public void SetText(string text) { Send("text"); EditableText = text; }
         public void SetRange(double value) { Send("range"); EditableRange = EditableRange!.Value with { Value = value }; }
