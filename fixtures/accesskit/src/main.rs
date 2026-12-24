@@ -1,6 +1,6 @@
-use accesskit::{Action, ActionRequest, ActivationHandler, TreeUpdate};
+use accesskit::{ActivationHandler, TreeUpdate};
 use accesskit_winit::{Adapter, Event as AccessKitEvent, WindowEvent as AccessKitWindowEvent};
-use spectre_accesskit_fixture::{initial_tree, POPOVER_TRIGGER_ID};
+use spectre_accesskit_fixture::{tree, FixtureState};
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 use winit::application::ApplicationHandler;
@@ -8,21 +8,12 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
-struct FixtureState {
-    popover_open: bool,
-}
-impl FixtureState {
-    fn tree(&self) -> TreeUpdate {
-        initial_tree(self.popover_open)
-    }
-}
-
 struct Activation {
     state: Arc<Mutex<FixtureState>>,
 }
 impl ActivationHandler for Activation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        Some(self.state.lock().unwrap().tree())
+        Some(tree(&self.state.lock().unwrap()))
     }
 }
 
@@ -48,9 +39,7 @@ impl ApplicationHandler<AccessKitEvent> for App {
         let window = event_loop
             .create_window(attrs)
             .expect("create fixture window");
-        let state = Arc::new(Mutex::new(FixtureState {
-            popover_open: false,
-        }));
+        let state = Arc::new(Mutex::new(FixtureState::default()));
         let adapter = Adapter::with_mixed_handlers(
             event_loop,
             &window,
@@ -82,16 +71,10 @@ impl ApplicationHandler<AccessKitEvent> for App {
         let Some(window) = &mut self.window else {
             return;
         };
-        if let AccessKitWindowEvent::ActionRequested(ActionRequest {
-            action: Action::Click,
-            target_node,
-            ..
-        }) = event.window_event
-        {
-            if target_node == POPOVER_TRIGGER_ID {
-                let mut state = window.state.lock().unwrap();
-                state.popover_open = !state.popover_open;
-                window.adapter.update_if_active(|| state.tree());
+        if let AccessKitWindowEvent::ActionRequested(request) = event.window_event {
+            let mut state = window.state.lock().unwrap();
+            if state.apply(&request) {
+                window.adapter.update_if_active(|| tree(&state));
             }
         }
     }

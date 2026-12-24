@@ -129,6 +129,11 @@ opaque `ref`; `act` takes a `ref`, never a bare key, so two clients that read th
 different snapshots act on their own live element. A `ref` expires on eviction, detach or helper
 restart (`stale-ref`), and a defunct element fails with `stale-node`.
 
+On Linux, `act` needs accessibility to stay on after the read. With
+`--allow-accessibility-enable`, Spectre switches it off again when the read ends. Apps built on
+AccessKit then drop their elements, so every later `act` fails with `stale-node`. Switch
+accessibility on for the desktop session first if you want to act on such an app.
+
 A provider can reuse an identity for a new element (Rune derives ids from element paths), and
 Spectre reports that limit rather than claiming to detect it. Cross-snapshot stale detection is
 follow-up work (#675).
