@@ -236,6 +236,15 @@ internal class AppSessionAutomator(
         val loaded = load as SnapshotLoad.Loaded
         val snapshot = loaded.snapshot
         val snapshotId = loaded.snapshotId
+        val sessionWindow =
+            if (request.window != null) null else resolveSessionWindowKey(snapshot, request)
+        if (sessionWindow is SessionWindowKey.Failed) {
+            return FindResult.Error(
+                DaemonResponse.AccessibilityErrorResult(
+                    AccessibilityError(AccessibilityErrorCode.TargetNotFound, sessionWindow.message)
+                )
+            )
+        }
         val selector =
             try {
                 AppNodeSelector(
@@ -243,7 +252,7 @@ internal class AppSessionAutomator(
                     role = request.role,
                     name = request.name,
                     states = request.states.toSet(),
-                    window = request.window ?: sessionWindowFilter(),
+                    window = request.window ?: (sessionWindow as? SessionWindowKey.Resolved)?.key,
                 )
             } catch (exception: IllegalArgumentException) {
                 return FindResult.Error(
@@ -269,13 +278,31 @@ internal class AppSessionAutomator(
         return FindResult.Nodes(matches)
     }
 
-    private fun sessionWindowFilter(): String? =
-        when (val selector = windowSelector) {
-            null -> null
-            is AppWindowSelector.Index -> selector.index.toString()
-            is AppWindowSelector.Title -> selector.title
-            is AppWindowSelector.NativeId -> selector.id
+    private sealed interface SessionWindowKey {
+        data class Resolved(val key: String?) : SessionWindowKey
+
+        data class Failed(val message: String) : SessionWindowKey
+    }
+
+    private fun resolveSessionWindowKey(
+        snapshot: AccessibilitySnapshot,
+        request: DaemonRequest.FindAppNode,
+    ): SessionWindowKey {
+        if (windowSelector == null) return SessionWindowKey.Resolved(null)
+        val treeRequest =
+            DaemonRequest.AccessibilityTree(
+                sessionId = request.sessionId,
+                windowIndex = 0,
+                maximumDepth = request.maximumDepth,
+                maximumNodeCount = request.maximumNodeCount,
+                timeoutMs = request.timeoutMs,
+                allowAccessibilityEnable = request.allowAccessibilityEnable,
+            )
+        return when (val choice = chooseWindow(snapshot, treeRequest)) {
+            is WindowChoice.Selected -> SessionWindowKey.Resolved(choice.window.key)
+            is WindowChoice.Failed -> SessionWindowKey.Failed(choice.message)
         }
+    }
 
     private fun nodeSelectorTarget(
         node: AccessibilityNode,

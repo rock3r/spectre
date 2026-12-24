@@ -86,6 +86,8 @@ private fun DaemonResponse.findAsResult(expected: (DaemonResponse) -> Boolean): 
             result.copy(content = warnings.map { TextContent("warning: $it") } + result.content)
         }
         this is DaemonResponse.Error -> CallToolResult(listOf(TextContent(message)), isError = true)
+        this is DaemonResponse.AccessibilityErrorResult ->
+            CallToolResult(listOf(TextContent(FIND_JSON.encodeToString(this))), isError = true)
         expected(this) -> CallToolResult(listOf(TextContent(FIND_JSON.encodeToString(this))))
         else ->
             CallToolResult(
