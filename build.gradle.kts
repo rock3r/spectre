@@ -173,8 +173,7 @@ val verifyReleaseVersionScript by
 
 val verifyReleaseArchiveScript by
     tasks.registering(Exec::class) {
-        description =
-            "Runs contract tests for the release CLI archive integrity/checksum verifier."
+        description = "Runs contract tests for the release CLI archive integrity/checksum verifier."
         group = "verification"
         workingDir = rootProject.layout.projectDirectory.asFile
         commandLine("bash", ".github/scripts/test-verify-cli-archive.sh")
