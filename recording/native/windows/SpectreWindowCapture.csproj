@@ -27,6 +27,7 @@
     <Compile Include="AccessibilitySnapshot.cs" />
     <Compile Include="AccessibilityActions.cs" />
     <Compile Include="AccessibilitySession.cs" />
+    <Compile Include="AppLauncher.cs" />
     <Compile Include="AppWindows.cs" />
     <Compile Include="WindowsUiaTreeReader.cs" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />

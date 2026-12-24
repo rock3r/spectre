@@ -33,6 +33,10 @@ internal static class Program
         {
             return AccessibilitySessionProtocol.Run(new WindowsUiaTreeReader());
         }
+        if (args is ["app-launcher"])
+        {
+            return AppLauncher.Run();
+        }
         Options options;
         try
         {
