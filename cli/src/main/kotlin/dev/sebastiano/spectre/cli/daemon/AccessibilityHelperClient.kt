@@ -99,7 +99,7 @@ public data class AccessibilityNode(
     val value: String?,
     val bounds: AccessibilityRect?,
     val onScreen: Boolean?,
-    val ref: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val ref: String? = null,
 )
 
 @Serializable
