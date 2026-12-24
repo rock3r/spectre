@@ -20,24 +20,27 @@ internal static class AccessibilitySessionProtocol
     internal static int Run(IAccessibilityTreeReader reader, TextReader input, TextWriter output)
     {
         Pinned? pinned = null;
+        WindowsAppWindowCatalog? windows = null;
         try
         {
             string? line;
             while ((line = input.ReadLine()) is not null)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                output.WriteLine(Handle(reader, line, ref pinned));
+                output.WriteLine(Handle(reader, line, ref pinned, ref windows));
                 output.Flush();
             }
             return 0;
         }
         finally
         {
+            windows?.Dispose();
             pinned?.Process.Dispose();
         }
     }
 
-    private static string Handle(IAccessibilityTreeReader reader, string line, ref Pinned? pinned)
+    private static string Handle(IAccessibilityTreeReader reader, string line, ref Pinned? pinned,
+        ref WindowsAppWindowCatalog? windows)
     {
         long id = 0;
         try
@@ -49,8 +52,9 @@ internal static class AccessibilitySessionProtocol
             var op = String(root, "op");
             return op switch
             {
-                "pin" => Pin(id, root, ref pinned),
+                "pin" => Pin(id, root, ref pinned, ref windows),
                 "snapshot" => Snapshot(reader, id, root, pinned),
+                "windows" => Windows(id, root, pinned, ref windows),
                 _ => Error(id, "invalid-request", $"unknown accessibility session op '{op}'"),
             };
         }
@@ -64,7 +68,8 @@ internal static class AccessibilitySessionProtocol
         }
     }
 
-    private static string Pin(long id, JsonElement root, ref Pinned? pinned)
+    private static string Pin(long id, JsonElement root, ref Pinned? pinned,
+        ref WindowsAppWindowCatalog? windows)
     {
         var pidValue = Integer(root, "pid");
         if (pidValue <= 0 || pidValue > int.MaxValue)
@@ -81,6 +86,8 @@ internal static class AccessibilitySessionProtocol
             }
             var creation = CreationTimeOrThrow(process);
             pinned?.Process.Dispose();
+            windows?.Dispose();
+            windows = null;
             pinned = new Pinned { Process = process, Pid = pid, CreationTime = creation };
             return JsonSerializer.Serialize(new
             {
@@ -155,6 +162,55 @@ internal static class AccessibilitySessionProtocol
             return Error(id, "no-accessibility-tree", $"UI Automation failed: {e.Message}");
         }
     }
+
+    private static string Windows(long id, JsonElement root, Pinned? pinned,
+        ref WindowsAppWindowCatalog? catalog)
+    {
+        if (pinned is null)
+            return Error(id, "target-exited", "process must be pinned before listing windows");
+        try
+        {
+            if (pinned.Process.HasExited)
+                return Error(id, "target-exited", $"pinned process {pinned.Pid} exited");
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return Error(id, "target-exited", $"pinned process {pinned.Pid} exited");
+        }
+        try
+        {
+            catalog ??= WindowsAppWindowCatalog.Create((uint)pinned.Pid);
+            var windows = catalog.Refresh();
+            var payload = windows.Select((window, index) => new
+            {
+                index,
+                nativeId = window.Handle.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                title = window.Title,
+                outerFrame = RectJson(window.OuterFrame),
+                contentFrame = RectJson(window.ContentFrame),
+                scale = window.Scale,
+                display = (string?)null,
+                boundsSpace = "screen",
+                providerState = (string?)null,
+                bindings = window.Bindings,
+            }).ToList();
+            return JsonSerializer.Serialize(new
+            {
+                id,
+                ok = true,
+                discovery = "complete",
+                windows = payload,
+                notes = Array.Empty<string>(),
+            }, AccessibilitySnapshotProtocol.JsonOptions);
+        }
+        catch (AccessibilityTargetException e)
+        {
+            return Error(id, e.Code, e.Message);
+        }
+    }
+
+    private static object RectJson(WindowsAppRect rect) =>
+        new { x = rect.X, y = rect.Y, width = rect.Width, height = rect.Height };
 
     private static long CreationTimeOrThrow(Process process) =>
         process.StartTime.ToUniversalTime().Ticks;
