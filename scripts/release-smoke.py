@@ -396,8 +396,46 @@ def _accesskit_success_detail(system: str) -> str:
     )
     return (
         "real packaged CLI read fixture by pid and title; "
-        f"{platform_detail}stable native roles, values, ownership, and schemaVersion=2 verified"
+        f"{platform_detail}stable native roles, values, ownership, and schemaVersion=2 verified; "
+        "app session launch, find, act, refusals, still, recording and detach verified"
     )
+
+
+def _app_session_smoke(
+    executable: Path,
+    fixture: Path,
+    environment: dict[str, str],
+    prefix: list[str] | None = None,
+) -> None:
+    """Launch, find, act, capture, record and detach through the packaged CLI (#697)."""
+    # A daemon keeps the display it was started with, so this step needs its own.
+    subprocess.run(
+        [str(executable), "daemon", "kill"],
+        cwd=ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    completed = subprocess.run(
+        [
+            *(prefix or []),
+            sys.executable,
+            str(ROOT / "scripts" / "app-session-smoke.py"),
+            "--cli", str(executable),
+            "--fixture", str(fixture),
+        ],
+        cwd=ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"app-session smoke failed: {completed.stdout.strip()} {completed.stderr.strip()}"
+        )
 
 
 def _accesskit_cli_smoke(executable: Path, expected_version: str) -> str:
@@ -498,6 +536,8 @@ def _accesskit_cli_smoke(executable: Path, expected_version: str) -> str:
                     maximum_node_count=2,
                     preceding_stderr_lines=preceding_lines,
                 )
+                if system != "Linux":
+                    _app_session_smoke(executable, fixture, environment)
                 if system == "Linux":
                     subprocess.run(
                         [
@@ -548,6 +588,13 @@ def _accesskit_cli_smoke(executable: Path, expected_version: str) -> str:
                     )
                     _assert_linux_accessibility_disabled(
                         environment, "attached CLI/MCP capture"
+                    )
+                    # Last, because it leaves accessibility on for the rest of the private bus.
+                    _app_session_smoke(
+                        executable,
+                        fixture,
+                        attached_environment,
+                        prefix=robot_xvfb_prefix(system),
                     )
                 return _accesskit_success_detail(system)
             finally:
