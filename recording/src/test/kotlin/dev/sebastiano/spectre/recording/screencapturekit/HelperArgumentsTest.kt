@@ -10,6 +10,33 @@ import kotlin.test.assertTrue
 class HelperArgumentsTest {
 
     @Test
+    fun `window id is the only selector sent and cannot be combined`() {
+        fun arguments(windowId: Long, title: String? = null, frame: Rectangle? = null) =
+            HelperArguments(
+                source = HelperSource.Window,
+                pid = 4242,
+                windowId = windowId,
+                titleContains = title,
+                frame = frame,
+                output = Path.of("/tmp/out.mov"),
+                fps = 30,
+                captureCursor = false,
+                discoveryTimeoutMs = 2000,
+            )
+
+        val argv = arguments(4711).toArgv(Path.of("/tmp/spectre-screencapture"))
+        assertEquals("4711", argv[argv.indexOf("--window-id") + 1])
+        assertEquals("4242", argv[argv.indexOf("--pid") + 1])
+        assertTrue("--title-contains" !in argv && "--frame" !in argv, "argv: $argv")
+
+        assertFailsWith<IllegalArgumentException> { arguments(0) }
+        assertFailsWith<IllegalArgumentException> { arguments(4711, title = "Main") }
+        assertFailsWith<IllegalArgumentException> {
+            arguments(4711, frame = Rectangle(0, 0, 10, 10))
+        }
+    }
+
+    @Test
     fun `recording rejects output extensions whose container cannot be honored`() {
         val args =
             HelperArguments(

@@ -143,9 +143,6 @@ internal constructor(
         options: RecordingOptions,
         crop: Rectangle?,
     ): RecordingHandle {
-        validateOptions(options)
-        val helperPath = helperExtractor.extract()
-        output.toAbsolutePath().parent?.let(Files::createDirectories)
 
         if (crop != null) {
             System.err.println(

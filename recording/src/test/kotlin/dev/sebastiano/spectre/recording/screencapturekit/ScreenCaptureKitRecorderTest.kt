@@ -47,6 +47,20 @@ class ScreenCaptureKitRecorderTest {
     }
 
     @Test
+    fun `startWindowById sends the window id and its owner`() {
+        val output = Files.createTempFile("spectre-sck-id-", ".mov")
+        val (recorder, factory) = newRecorder()
+        try {
+            recorder.startWindowById(4711, 4242, output, RecordingOptions()).use {
+                assertContainsSequence(factory.lastArgv, listOf("--window-id", "4711"))
+                assertContainsSequence(factory.lastArgv, listOf("--pid", "4242"))
+            }
+        } finally {
+            output.deleteIfExists()
+        }
+    }
+
+    @Test
     fun `direct recording uses the AWT frame for a shared title with or without a crop`() {
         withSharedSckFrames { left, _ ->
             val output = Files.createTempFile("spectre-direct-", ".mov")
