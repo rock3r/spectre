@@ -19,6 +19,8 @@ internal data class WindowsGraphicsCaptureArguments(
     val mode: WindowsGraphicsCaptureMode,
     val source: WindowsGraphicsCaptureSource,
     val title: String? = null,
+    /** Exact HWND bits as a signed 64-bit value; exclusive with title and frame. */
+    val windowId: Long? = null,
     /**
      * Untitled-window selector in **device pixels** (the window's `GetWindowRect`). Only valid for
      * [WindowsGraphicsCaptureSource.Window]; mutually exclusive with [title].
@@ -49,13 +51,17 @@ internal data class WindowsGraphicsCaptureArguments(
         }
         when (source) {
             WindowsGraphicsCaptureSource.Window -> {
+                require(listOf(title != null, frame != null, windowId != null).count { it } == 1) {
+                    "exactly one of title, frame or windowId is required"
+                }
                 if (frame != null) {
-                    require(title == null) { "title and frame are mutually exclusive" }
                     require(frame.width > 0 && frame.height > 0) {
                         "frame must have a positive size; got $frame"
                     }
-                } else {
-                    require(!title.isNullOrBlank()) { "title must not be blank" }
+                }
+                windowId?.let { require(it != 0L) { "windowId must be non-zero" } }
+                if (title != null) {
+                    require(title.isNotBlank()) { "title must not be blank" }
                 }
                 require(ownerPid != null && ownerPid > 0) {
                     "ownerPid must be positive, was $ownerPid"
@@ -74,6 +80,7 @@ internal data class WindowsGraphicsCaptureArguments(
                 }
                 require(crop == null) { "crop is only valid for window source" }
                 require(frame == null) { "frame is only valid for window source" }
+                require(windowId == null) { "windowId is only valid for window source" }
             }
         }
         require(fps > 0) { "fps must be positive, was $fps" }
@@ -87,18 +94,25 @@ internal data class WindowsGraphicsCaptureArguments(
         add(source.cliValue)
         when (source) {
             WindowsGraphicsCaptureSource.Window -> {
-                if (frame != null) {
-                    add("--frame-x")
-                    add(frame.x.toString())
-                    add("--frame-y")
-                    add(frame.y.toString())
-                    add("--frame-width")
-                    add(frame.width.toString())
-                    add("--frame-height")
-                    add(frame.height.toString())
-                } else {
-                    add("--title")
-                    add(requireNotNull(title))
+                when {
+                    frame != null -> {
+                        add("--frame-x")
+                        add(frame.x.toString())
+                        add("--frame-y")
+                        add(frame.y.toString())
+                        add("--frame-width")
+                        add(frame.width.toString())
+                        add("--frame-height")
+                        add(frame.height.toString())
+                    }
+                    windowId != null -> {
+                        add("--window-id")
+                        add(windowId.toString())
+                    }
+                    else -> {
+                        add("--title")
+                        add(requireNotNull(title))
+                    }
                 }
                 add("--owner-pid")
                 add(requireNotNull(ownerPid).toString())

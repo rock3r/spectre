@@ -229,7 +229,47 @@ public sealed class OptionsParsingTests
                 "--output",
                 "out.png",
             ]));
-        Assert.Contains("--title or --frame-*", ex.Message);
+        Assert.Contains("--title, --window-id or --frame-* is required", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("4711", 4711L)]
+    [InlineData("0x1A2B", 0x1A2BL)]
+    [InlineData("-2147481234", -2147481234L)]
+    [InlineData("0xFFFFFFFF8000096E", -2147481234L)]
+    public void ParseAcceptsWindowIdOnItsOwn(string value, long expected)
+    {
+        var options = Options.Parse([
+            "--mode", "stills", "--source", "window", "--owner-pid", "99", "--window-id", value,
+        ]);
+
+        Assert.Equal(expected, options.WindowId);
+        Assert.Null(options.Title);
+        Assert.Null(options.Frame);
+    }
+
+    [Theory]
+    [InlineData("non-zero", "--window-id", "0")]
+    [InlineData("non-zero", "--window-id", "nope")]
+    [InlineData("mutually exclusive", "--window-id", "1", "--title", "Main")]
+    [InlineData("mutually exclusive", "--window-id", "1", "--frame-x", "0")]
+    public void ParseRejectsInvalidOrCombinedWindowIds(string message, params string[] selector)
+    {
+        string[] args =
+            ["--mode", "screenshot", "--source", "window", "--owner-pid", "99", "--output", "out.png", .. selector];
+        var ex = Assert.Throws<ArgumentException>(() => Options.Parse(args));
+        Assert.Contains(message, ex.Message);
+    }
+
+    [Fact]
+    public void ParseRejectsWindowIdOnRegionSource()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            Options.Parse([
+                "--mode", "recording", "--source", "region", "--x", "0", "--y", "0",
+                "--width", "100", "--height", "100", "--window-id", "1", "--output", "out.mp4",
+            ]));
+        Assert.Contains("--window-id is only valid", ex.Message);
     }
 
     [Fact]

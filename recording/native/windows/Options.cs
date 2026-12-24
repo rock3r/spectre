@@ -31,6 +31,9 @@ internal sealed record Options(
     // Selects an untitled window (JWindow, plain AWT Window) by its GetWindowRect frame, in
     // device pixels. Window source only; mutually exclusive with Title.
     CaptureRect? Frame,
+    // Exact HWND bits as a signed 64-bit integer. Window source only; mutually exclusive with
+    // Title and Frame.
+    long? WindowId,
     int Fps,
     bool CaptureCursor,
     string Output)
@@ -63,6 +66,7 @@ internal sealed record Options(
         CaptureMode? mode = null;
         CaptureSource? source = null;
         string? title = null;
+        long? windowId = null;
         long? ownerPid = null;
         int? x = null;
         int? y = null;
@@ -91,6 +95,9 @@ internal sealed record Options(
                     break;
                 case "--title":
                     title = ReadValue(args, ref i, "--title");
+                    break;
+                case "--window-id":
+                    windowId = ParseWindowId(ReadValue(args, ref i, "--window-id"), "--window-id");
                     break;
                 case "--owner-pid":
                     ownerPid = ParsePositiveLong(ReadValue(args, ref i, "--owner-pid"), "--owner-pid");
@@ -171,22 +178,23 @@ internal sealed record Options(
         switch (parsedSource)
         {
             case CaptureSource.Window:
+                var selectorCount = (title is not null ? 1 : 0) + (windowId is not null ? 1 : 0) +
+                    (framePartsProvided ? 1 : 0);
+                if (selectorCount > 1)
+                {
+                    throw new ArgumentException("--title, --window-id and --frame-* are mutually exclusive.");
+                }
                 if (framePartsProvided)
                 {
-                    if (title is not null)
-                    {
-                        throw new ArgumentException("--title and --frame-* are mutually exclusive.");
-                    }
-
                     frame = new CaptureRect(
                         frameX ?? throw new ArgumentException("--frame-x is required when any --frame-* flag is set."),
                         frameY ?? throw new ArgumentException("--frame-y is required when any --frame-* flag is set."),
                         frameWidth ?? throw new ArgumentException("--frame-width is required when any --frame-* flag is set."),
                         frameHeight ?? throw new ArgumentException("--frame-height is required when any --frame-* flag is set."));
                 }
-                else if (string.IsNullOrWhiteSpace(title))
+                else if (windowId is null && string.IsNullOrWhiteSpace(title))
                 {
-                    throw new ArgumentException("--title or --frame-* is required, and --title must not be blank.");
+                    throw new ArgumentException("--title, --window-id or --frame-* is required.");
                 }
                 if (ownerPid is null)
                 {
@@ -210,6 +218,10 @@ internal sealed record Options(
                 {
                     throw new ArgumentException("--frame-* flags are only valid with --source window.");
                 }
+                if (windowId is not null)
+                {
+                    throw new ArgumentException("--window-id is only valid with --source window.");
+                }
                 region = new CaptureRect(
                     x ?? throw new ArgumentException("--x is required."),
                     y ?? throw new ArgumentException("--y is required."),
@@ -226,6 +238,7 @@ internal sealed record Options(
             region,
             crop,
             frame,
+            windowId,
             fps ?? 30,
             captureCursor ?? true,
             output);
@@ -241,6 +254,22 @@ internal sealed record Options(
         return token.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
             || token.Contains('\\')
             || token.Contains('/');
+    }
+
+    private static long ParseWindowId(string value, string flag)
+    {
+        var isHex = value.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+        var text = isHex ? value[2..] : value;
+        var style = isHex
+            ? System.Globalization.NumberStyles.AllowHexSpecifier
+            : System.Globalization.NumberStyles.Integer;
+        // Signed: UI Automation and the JVM report a handle with its top bit set as a negative number.
+        if (!long.TryParse(text, style, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ||
+            parsed == 0)
+        {
+            throw new ArgumentException($"{flag} must be a non-zero 64-bit window handle.");
+        }
+        return parsed;
     }
 
     private static string ReadValue(string[] args, ref int index, string name)
