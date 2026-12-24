@@ -9,6 +9,7 @@ use dbus::arg::{RefArg, Variant};
 use dbus::blocking::{Connection, Proxy, SyncConnection};
 use dbus::{Message, MessageType};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
@@ -129,6 +130,8 @@ pub(crate) struct Response {
     #[serde(rename = "snapshotId", skip_serializing_if = "Option::is_none")]
     snapshot_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<ActionOutcomeReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pin: Option<PinReply>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) windows: Option<Vec<SessionWindow>>,
@@ -161,6 +164,7 @@ struct SessionState {
     x11: Option<crate::x11_window::X11ProcessWindowSession>,
     next_snapshot_id: u64,
     retained_snapshots: Vec<u64>,
+    retained_elements: HashMap<u64, HashMap<String, Address>>,
 }
 
 fn new_session_state() -> SessionState {
@@ -174,6 +178,7 @@ fn new_session_state() -> SessionState {
         x11: None,
         next_snapshot_id: base,
         retained_snapshots: Vec::new(),
+        retained_elements: HashMap::new(),
     }
 }
 
@@ -183,10 +188,26 @@ impl SessionState {
         self.next_snapshot_id = self.next_snapshot_id.wrapping_add(1).max(1);
         self.retained_snapshots.push(snapshot_id);
         while self.retained_snapshots.len() > 4 {
-            self.retained_snapshots.remove(0);
+            let evicted = self.retained_snapshots.remove(0);
+            self.retained_elements.remove(&evicted);
         }
         snapshot_id
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionOutcomeReply {
+    submission: &'static str,
+    effect: &'static str,
+    side_effects: Vec<ActionSideEffectReply>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionSideEffectReply {
+    kind: &'static str,
+    detail: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +232,14 @@ struct SessionRequest {
     timeout_ms: Option<u64>,
     #[serde(default)]
     allow_accessibility_enable: bool,
+    #[serde(default)]
+    snapshot_id: Option<u64>,
+    #[serde(default)]
+    node_key: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    value: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -226,6 +255,40 @@ struct Error {
 struct Address {
     bus: String,
     path: dbus::Path<'static>,
+}
+
+thread_local! {
+    static CAPTURE_ADDRESS_STACK: RefCell<Vec<Address>> = RefCell::new(Vec::new());
+    static CAPTURED_ELEMENTS: RefCell<HashMap<String, Address>> = RefCell::new(HashMap::new());
+}
+
+fn clear_captured_elements() {
+    CAPTURE_ADDRESS_STACK.with(|stack| stack.borrow_mut().clear());
+    CAPTURED_ELEMENTS.with(|map| map.borrow_mut().clear());
+}
+
+fn take_captured_elements() -> HashMap<String, Address> {
+    CAPTURED_ELEMENTS.with(|map| std::mem::take(&mut *map.borrow_mut()))
+}
+
+fn record_element_key(key: &str) {
+    CAPTURE_ADDRESS_STACK.with(|stack| {
+        if let Some(address) = stack.borrow().last() {
+            CAPTURED_ELEMENTS.with(|map| {
+                map.borrow_mut().insert(key.to_string(), address.clone());
+            });
+        }
+    });
+}
+
+fn push_address(address: &Address) {
+    CAPTURE_ADDRESS_STACK.with(|stack| stack.borrow_mut().push(address.clone()));
+}
+
+fn pop_address() {
+    CAPTURE_ADDRESS_STACK.with(|stack| {
+        stack.borrow_mut().pop();
+    });
 }
 
 pub fn serve() -> Result<()> {
@@ -272,6 +335,7 @@ fn handle_session_line(line: &str, state: &mut SessionState) -> Response {
         "pin" => session_pin(request, state),
         "snapshot" => session_snapshot(request, state),
         "windows" => session_windows(request, state),
+        "act" => session_act(request, state),
         other => session_error(
             request.id,
             "unknown",
@@ -302,6 +366,8 @@ fn session_pin(request: SessionRequest, state: &mut SessionState) -> Response {
         }
     };
     state.x11 = None;
+    state.retained_elements.clear();
+    state.retained_snapshots.clear();
     state.pinned = Some((pid, start_ticks));
     Response {
         id: Some(request.id),
@@ -315,6 +381,7 @@ fn session_pin(request: SessionRequest, state: &mut SessionState) -> Response {
         windows: None,
         discovery: None,
         notes: None,
+        outcome: None,
         error: None,
     }
 }
@@ -354,7 +421,9 @@ fn session_snapshot(request: SessionRequest, state: &mut SessionState) -> Respon
     let mut response = capture(snapshot_request);
     response.id = Some(request.id);
     if response.ok {
-        response.snapshot_id = Some(state.allocate_snapshot_id());
+        let snapshot_id = state.allocate_snapshot_id();
+        state.retained_elements.insert(snapshot_id, take_captured_elements());
+        response.snapshot_id = Some(snapshot_id);
     }
     response
 }
@@ -436,6 +505,7 @@ fn session_windows(request: SessionRequest, state: &mut SessionState) -> Respons
                 ok: true,
                 snapshot: None,
                 snapshot_id: None,
+                outcome: None,
                 pin: None,
                 windows: Some(mapped),
                 discovery: Some("complete"),
@@ -557,6 +627,7 @@ pub(crate) fn wayland_windows_response(id: u64, windows: Vec<Window>) -> Respons
         ok: true,
         snapshot: None,
         snapshot_id: None,
+        outcome: None,
         pin: None,
         windows: Some(mapped),
         discovery: Some("partial"),
@@ -585,6 +656,492 @@ fn is_wayland_session() -> bool {
     has_wayland_display && !explicitly_x11
 }
 
+fn session_act(request: SessionRequest, state: &SessionState) -> Response {
+    let id = request.id;
+    let (pid, expected_start) = match state.pinned {
+        Some(pinned) => pinned,
+        None => {
+            return session_error(id, "target-exited", "process must be pinned before acting")
+        }
+    };
+    match read_start_ticks(pid) {
+        Some(ticks) if ticks == expected_start => {}
+        _ => {
+            return session_error(
+                id,
+                "target-exited",
+                &format!("pinned process {pid} exited or its pid was reused"),
+            )
+        }
+    }
+    let Some(snapshot_id) = request.snapshot_id else {
+        return session_error(id, "invalid-request", "act requires snapshotId");
+    };
+    let Some(node_key) = request.node_key.as_deref() else {
+        return session_error(id, "invalid-request", "act requires nodeKey");
+    };
+    let Some(action) = request.action.as_deref() else {
+        return session_error(id, "invalid-request", "act requires action");
+    };
+    let Some(address) = state
+        .retained_elements
+        .get(&snapshot_id)
+        .and_then(|nodes| nodes.get(node_key))
+        .cloned()
+    else {
+        if state.retained_elements.contains_key(&snapshot_id) {
+            return session_error(id, "stale-node", "the snapshot no longer has that node");
+        }
+        return session_error(
+            id,
+            "stale-ref",
+            "the snapshot was evicted, detached or replaced by a helper restart",
+        );
+    };
+    let timeout_ms = request.timeout_ms.unwrap_or(0);
+    if timeout_ms == 0 {
+        return session_error(id, "invalid-request", "act timeoutMs must be positive");
+    }
+    let deadline = Instant::now()
+        + Duration::from_millis(timeout_ms.min(u32::MAX as u64));
+    match perform_atspi_action(&address, action, request.value.as_deref(), deadline) {
+        Ok(outcome) => Response {
+            id: Some(id),
+            ok: true,
+            snapshot: None,
+            snapshot_id: None,
+            outcome: Some(outcome),
+            pin: None,
+            windows: None,
+            discovery: None,
+            notes: None,
+            error: None,
+        },
+        Err((code, message)) => session_error(id, code, &message),
+    }
+}
+
+fn action_outcome(
+    submission: &'static str,
+    effect: &'static str,
+) -> ActionOutcomeReply {
+    ActionOutcomeReply {
+        submission,
+        effect,
+        side_effects: Vec::new(),
+    }
+}
+
+fn is_dbus_timeout(error: &dbus::Error) -> bool {
+    is_dbus_timeout_error(error)
+        || error
+            .message()
+            .map(|m| m.to_ascii_lowercase().contains("timed out"))
+            .unwrap_or(false)
+}
+
+fn is_defunct_error(error: &dbus::Error) -> bool {
+    matches!(
+        error.name(),
+        Some("org.freedesktop.DBus.Error.UnknownObject")
+            | Some("org.freedesktop.DBus.Error.ServiceUnknown")
+    )
+}
+
+fn is_unsupported_error(error: &dbus::Error) -> bool {
+    matches!(
+        error.name(),
+        Some("org.freedesktop.DBus.Error.UnknownMethod")
+            | Some("org.freedesktop.DBus.Error.UnknownInterface")
+            | Some("org.freedesktop.DBus.Error.UnknownProperty")
+            | Some("org.freedesktop.DBus.Error.NotSupported")
+            | Some("org.freedesktop.DBus.Error.InvalidArgs")
+    )
+}
+
+const ATSPI_ACTION: &str = "org.a11y.atspi.Action";
+const ATSPI_COMPONENT: &str = "org.a11y.atspi.Component";
+const ATSPI_EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
+const ATSPI_TEXT: &str = "org.a11y.atspi.Text";
+const ATSPI_VALUE: &str = "org.a11y.atspi.Value";
+
+/// Ends an action early, either with an outcome or with a protocol error.
+#[derive(Debug)]
+enum ActionStop {
+    Outcome(&'static str, &'static str),
+    Error(&'static str, String),
+}
+
+fn action_stop(error: &dbus::Error, deadline: Instant) -> ActionStop {
+    if is_dbus_timeout(error) || Instant::now() >= deadline {
+        ActionStop::Outcome("unknown", "not-checked")
+    } else if is_defunct_error(error) {
+        ActionStop::Error("stale-node", "the retained element is defunct".into())
+    } else if is_unsupported_error(error) {
+        ActionStop::Outcome("none", "not-checked")
+    } else {
+        ActionStop::Error("unknown", format!("accessibility action failed: {error}"))
+    }
+}
+
+fn perform_atspi_action(
+    address: &Address,
+    action: &str,
+    value: Option<&str>,
+    deadline: Instant,
+) -> std::result::Result<ActionOutcomeReply, (&'static str, String)> {
+    match run_atspi_action(address, action, value, deadline) {
+        Ok(effect) => Ok(action_outcome("complete", effect)),
+        Err(ActionStop::Outcome(submission, effect)) => Ok(action_outcome(submission, effect)),
+        Err(ActionStop::Error(code, message)) => Err((code, message)),
+    }
+}
+
+fn connect_action_bus(deadline: Instant) -> std::result::Result<Arc<SyncConnection>, ActionStop> {
+    let unavailable = |what: &str, error: dbus::Error| {
+        if is_dbus_timeout(&error) {
+            ActionStop::Error("timeout", error.to_string())
+        } else {
+            ActionStop::Error(
+                "no-accessibility-tree",
+                format!("could not connect to {what} bus: {error}"),
+            )
+        }
+    };
+    let session = Connection::new_session().map_err(|e| unavailable("session", e))?;
+    let (bus_address,): (String,) = session
+        .with_proxy("org.a11y.Bus", "/org/a11y/bus", remaining(deadline))
+        .method_call("org.a11y.Bus", "GetAddress", ())
+        .map_err(|e| unavailable("accessibility", e))?;
+    SyncConnection::new_address(&bus_address)
+        .map(Arc::new)
+        .map_err(|e| unavailable("accessibility", e))
+}
+
+/// Builds a proxy with the budget left now, so no call is sent after the deadline.
+fn action_proxy<'a>(
+    bus: &'a SyncConnection,
+    address: &'a Address,
+    deadline: Instant,
+) -> std::result::Result<dbus::blocking::Proxy<'a, &'a SyncConnection>, ActionStop> {
+    let budget = remaining(deadline);
+    if budget.is_zero() {
+        return Err(ActionStop::Outcome("unknown", "not-checked"));
+    }
+    Ok(bus.with_proxy(&address.bus, address.path.clone(), budget))
+}
+
+fn run_atspi_action(
+    address: &Address,
+    action: &str,
+    value: Option<&str>,
+    deadline: Instant,
+) -> std::result::Result<&'static str, ActionStop> {
+    let bus = connect_action_bus(deadline)?;
+    let (interfaces,): (Vec<String>,) = action_proxy(&bus, address, deadline)?
+        .method_call("org.a11y.atspi.Accessible", "GetInterfaces", ())
+        .map_err(|e| action_stop(&e, deadline))?;
+    let has = |name: &str| interfaces.iter().any(|i| i == name);
+    let unsupported = || ActionStop::Outcome("none", "not-checked");
+    match action {
+        "focus" => {
+            if !has(ATSPI_COMPONENT) {
+                return Err(unsupported());
+            }
+            let (accepted,): (bool,) = action_proxy(&bus, address, deadline)?
+                .method_call(ATSPI_COMPONENT, "GrabFocus", ())
+                .map_err(|e| action_stop(&e, deadline))?;
+            require_accepted(accepted)?;
+            Ok(state_effect(&bus, address, "focused", true, deadline))
+        }
+        "set-value" => {
+            let text = value.ok_or_else(|| {
+                ActionStop::Error("invalid-request", "set-value requires a value".into())
+            })?;
+            if has(ATSPI_EDITABLE_TEXT) {
+                set_text(&bus, address, text, deadline)
+            } else if has(ATSPI_VALUE) {
+                let requested: f64 = text.parse().map_err(|_| {
+                    ActionStop::Error("invalid-request", "set-value needs a numeric value".into())
+                })?;
+                write_current_value(&bus, address, requested, deadline)?;
+                Ok(observed_when(
+                    read_value(&bus, address, "CurrentValue", deadline)
+                        .ok()
+                        .map(|after| same_number(after, requested)),
+                ))
+            } else {
+                Err(unsupported())
+            }
+        }
+        "increment" | "decrement" => {
+            if !has(ATSPI_VALUE) {
+                return Err(unsupported());
+            }
+            step_value(&bus, address, action == "increment", deadline)
+        }
+        _ => run_named_action(&bus, address, action, deadline),
+    }
+}
+
+fn require_accepted(accepted: bool) -> std::result::Result<(), ActionStop> {
+    if accepted {
+        Ok(())
+    } else {
+        Err(ActionStop::Outcome("none", "not-checked"))
+    }
+}
+
+/// `None` means the state could not be read after the action was sent.
+fn observed_when(matched: Option<bool>) -> &'static str {
+    match matched {
+        Some(true) => "observed",
+        Some(false) => "not-observed",
+        None => "not-checked",
+    }
+}
+
+fn same_number(left: f64, right: f64) -> bool {
+    (left - right).abs() <= 1e-9 * left.abs().max(right.abs()).max(1.0)
+}
+
+/// Reads `GetState` on its own: `read_node` turns a failed state read into an empty list.
+fn read_states(
+    bus: &SyncConnection,
+    address: &Address,
+    deadline: Instant,
+) -> std::result::Result<Vec<String>, ActionStop> {
+    action_proxy(bus, address, deadline)?
+        .method_call::<(Vec<u32>,), _, _, _>("org.a11y.atspi.Accessible", "GetState", ())
+        .map(|(words,)| decode_states(&words))
+        .map_err(|e| action_stop(&e, deadline))
+}
+
+fn has_state(states: &[String], state: &str) -> bool {
+    states.iter().any(|s| s == state)
+}
+
+fn state_effect(
+    bus: &SyncConnection,
+    address: &Address,
+    state: &str,
+    wanted: bool,
+    deadline: Instant,
+) -> &'static str {
+    observed_when(
+        read_states(bus, address, deadline)
+            .ok()
+            .map(|states| has_state(&states, state) == wanted),
+    )
+}
+
+fn set_text(
+    bus: &SyncConnection,
+    address: &Address,
+    text: &str,
+    deadline: Instant,
+) -> std::result::Result<&'static str, ActionStop> {
+    let (accepted,): (bool,) = action_proxy(bus, address, deadline)?
+        .method_call(ATSPI_EDITABLE_TEXT, "SetTextContents", (text,))
+        .map_err(|e| action_stop(&e, deadline))?;
+    require_accepted(accepted)?;
+    // Read Text directly: snapshot values drop empty text, which is a valid result here.
+    let after = action_proxy(bus, address, deadline)
+        .ok()
+        .and_then(|proxy| {
+            proxy
+                .method_call::<(String,), _, _, _>(ATSPI_TEXT, "GetText", (0i32, -1i32))
+                .ok()
+        })
+        .map(|(after,)| after == text);
+    Ok(observed_when(after))
+}
+
+fn step_value(
+    bus: &SyncConnection,
+    address: &Address,
+    increment: bool,
+    deadline: Instant,
+) -> std::result::Result<&'static str, ActionStop> {
+    let current = read_value(bus, address, "CurrentValue", deadline)?;
+    let minimum = read_value(bus, address, "MinimumValue", deadline)?;
+    let maximum = read_value(bus, address, "MaximumValue", deadline)?;
+    let step = read_value(bus, address, "MinimumIncrement", deadline)?;
+    let next = stepped_value(current, minimum, maximum, step, increment);
+    if same_number(next, current) {
+        return Err(ActionStop::Outcome("none", "not-checked"));
+    }
+    write_current_value(bus, address, next, deadline)?;
+    Ok(observed_when(
+        read_value(bus, address, "CurrentValue", deadline)
+            .ok()
+            .map(|after| if increment { after > current } else { after < current }),
+    ))
+}
+
+fn stepped_value(current: f64, minimum: f64, maximum: f64, step: f64, increment: bool) -> f64 {
+    let step = if step > 0.0 { step } else { 1.0 };
+    if increment {
+        (current + step).min(maximum).max(current)
+    } else {
+        (current - step).max(minimum).min(current)
+    }
+}
+
+/// What the control's states allow for an action, decided before anything is sent.
+#[derive(Debug, PartialEq)]
+struct ActionPlan {
+    /// Whether press or click may stand in for a missing dedicated action.
+    allow_activation: bool,
+    /// The state, and the value it should have afterwards.
+    postcondition: Option<(&'static str, bool)>,
+}
+
+fn plan_action(action: &str, states: &[String]) -> ActionPlan {
+    let (state, capability, wanted) = match action {
+        "toggle" => ("checked", "checkable", !has_state(states, "checked")),
+        "expand" => ("expanded", "expandable", true),
+        "collapse" => ("expanded", "expandable", false),
+        _ => {
+            return ActionPlan {
+                allow_activation: action == "press",
+                postcondition: None,
+            }
+        }
+    };
+    ActionPlan {
+        // Activating a control that cannot change this state would trigger something else.
+        allow_activation: has_state(states, capability) || has_state(states, state),
+        postcondition: Some((state, wanted)),
+    }
+}
+
+fn run_named_action(
+    bus: &SyncConnection,
+    address: &Address,
+    action: &str,
+    deadline: Instant,
+) -> std::result::Result<&'static str, ActionStop> {
+    let states = if matches!(action, "toggle" | "expand" | "collapse") {
+        read_states(bus, address, deadline)?
+    } else {
+        Vec::new()
+    };
+    let plan = plan_action(action, &states);
+    if let ("expand" | "collapse", Some((state, wanted))) = (action, plan.postcondition) {
+        if plan.allow_activation && has_state(&states, state) == wanted {
+            return Err(ActionStop::Outcome("none", "observed"));
+        }
+    }
+    let names = atspi_action_names(bus, address, deadline)?;
+    let index = choose_action_index(action, plan.allow_activation, &names)
+        .ok_or(ActionStop::Outcome("none", "not-checked"))?;
+    let (accepted,): (bool,) = action_proxy(bus, address, deadline)?
+        .method_call(ATSPI_ACTION, "DoAction", (index as i32,))
+        .map_err(|e| action_stop(&e, deadline))?;
+    require_accepted(accepted)?;
+    Ok(match plan.postcondition {
+        Some((state, wanted)) => state_effect(bus, address, state, wanted, deadline),
+        None => "not-checked",
+    })
+}
+
+/// Lists action names in AT-SPI index order. A failed lookup stops the action, because skipping
+/// a name would shift the indices passed to `DoAction`.
+fn atspi_action_names(
+    bus: &SyncConnection,
+    address: &Address,
+    deadline: Instant,
+) -> std::result::Result<Vec<String>, ActionStop> {
+    let count = match action_property::<i32>(
+        &action_proxy(bus, address, deadline)?,
+        ATSPI_ACTION,
+        "NActions",
+    ) {
+        Ok(count) => count,
+        Err(error) if is_unsupported_error(&error) => 0,
+        Err(error) => return Err(action_stop(&error, deadline)),
+    };
+    if count > 0 {
+        return (0..count)
+            .map(|index| {
+                action_proxy(bus, address, deadline)?
+                    .method_call::<(String,), _, _, _>(ATSPI_ACTION, "GetName", (index,))
+                    .map(|(name,)| name)
+                    .map_err(|e| action_stop(&e, deadline))
+            })
+            .collect();
+    }
+    action_proxy(bus, address, deadline)?
+        .method_call::<(Vec<(String, String, String)>,), _, _, _>(ATSPI_ACTION, "GetActions", ())
+        .map(|(actions,)| actions.into_iter().map(|(name, _, _)| name).collect())
+        .map_err(|e| action_stop(&e, deadline))
+}
+
+fn choose_action_index(
+    action: &str,
+    allow_activation: bool,
+    names: &[String],
+) -> Option<usize> {
+    let dedicated: &[&str] = match action {
+        "toggle" => &["toggle"],
+        "expand" => &["expand"],
+        "collapse" => &["collapse"],
+        "show-menu" => &["showmenu", "menu"],
+        "scroll-into-view" => &["scrollintoview", "scrollto", "scroll"],
+        _ => &[],
+    };
+    let activation: &[&str] = if allow_activation {
+        &["press", "click", "activate", "default"]
+    } else {
+        &[]
+    };
+    dedicated.iter().chain(activation).find_map(|target| {
+        names
+            .iter()
+            .position(|name| name.to_ascii_lowercase().replace(['_', '-', ' '], "") == *target)
+    })
+}
+
+fn action_property<T: for<'b> dbus::arg::Get<'b> + 'static>(
+    proxy: &dbus::blocking::Proxy<'_, &SyncConnection>,
+    interface: &str,
+    name: &str,
+) -> std::result::Result<T, dbus::Error> {
+    proxy
+        .method_call::<(Variant<T>,), _, _, _>(
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            (interface, name),
+        )
+        .map(|(value,)| value.0)
+}
+
+fn read_value(
+    bus: &SyncConnection,
+    address: &Address,
+    name: &str,
+    deadline: Instant,
+) -> std::result::Result<f64, ActionStop> {
+    action_property(&action_proxy(bus, address, deadline)?, ATSPI_VALUE, name)
+        .map_err(|e| action_stop(&e, deadline))
+}
+
+fn write_current_value(
+    bus: &SyncConnection,
+    address: &Address,
+    value: f64,
+    deadline: Instant,
+) -> std::result::Result<(), ActionStop> {
+    action_proxy(bus, address, deadline)?
+        .method_call::<(), _, _, _>(
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            (ATSPI_VALUE, "CurrentValue", Variant(value)),
+        )
+        .map_err(|e| action_stop(&e, deadline))
+}
+
 fn read_start_ticks(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let close = stat.rfind(')')?;
@@ -598,6 +1155,7 @@ fn session_error(id: u64, code: &'static str, message: &str) -> Response {
         ok: false,
         snapshot: None,
         snapshot_id: None,
+        outcome: None,
         pin: None,
         windows: None,
         discovery: None,
@@ -646,6 +1204,7 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             ok: true,
             snapshot: Some(snapshot),
             snapshot_id: None,
+            outcome: None,
             pin: None,
             windows: None,
             discovery: None,
@@ -657,6 +1216,7 @@ fn response_from_result(result: std::result::Result<Snapshot, CaptureError>) -> 
             ok: false,
             snapshot: None,
             snapshot_id: None,
+            outcome: None,
             pin: None,
             windows: None,
             discovery: None,
@@ -785,6 +1345,7 @@ fn capture_with_status(
     } else {
         "screen"
     };
+    clear_captured_elements();
     let mut snapshot = Snapshot {
         schema_version: 2,
         source: "os-accessibility",
@@ -846,7 +1407,8 @@ fn capture_with_status(
             "{window_key}/{}",
             segment(root_data.id.as_deref(), 0, false)
         );
-        if let Some(nodes) = provider_nodes.as_mut() {
+        push_address(&window_address);
+        let walk_result = if let Some(nodes) = provider_nodes.as_mut() {
             walk_cached(
                 nodes,
                 root_data,
@@ -857,7 +1419,7 @@ fn capture_with_status(
                 deadline,
                 &window_bounds,
                 &mut snapshot,
-            )?;
+            )
         } else {
             walk(
                 &bus,
@@ -869,8 +1431,10 @@ fn capture_with_status(
                 deadline,
                 &window_bounds,
                 &mut snapshot,
-            )?;
-        }
+            )
+        };
+        pop_address();
+        walk_result?;
     }
     Ok(snapshot)
 }
@@ -1743,6 +2307,7 @@ fn walk_cached(
     snapshot: &mut Snapshot,
 ) -> std::result::Result<(), CaptureError> {
     check_deadline(deadline, Some(snapshot))?;
+    record_element_key(&key);
     if snapshot.nodes.len() >= request.maximum_node_count {
         return node_limit_error(request.maximum_node_count, snapshot);
     }
@@ -1792,6 +2357,7 @@ fn walk_cached(
             *ids.entry(id.clone()).or_insert(0usize) += 1;
         }
     }
+    let child_addresses = data.children[..prefetch_count].to_vec();
     for (index, child) in children.into_iter().enumerate() {
         let duplicate = child.id.as_ref().is_some_and(|id| ids[id] > 1);
         let child_key = format!(
@@ -1799,7 +2365,8 @@ fn walk_cached(
             key,
             child_segment(child.id.as_deref(), index, duplicate, children_truncated)
         );
-        walk_cached(
+        push_address(&child_addresses[index]);
+        let result = walk_cached(
             nodes,
             child,
             child_key,
@@ -1809,7 +2376,9 @@ fn walk_cached(
             deadline,
             window,
             snapshot,
-        )?;
+        );
+        pop_address();
+        result?;
     }
     if children_truncated {
         return node_limit_error(request.maximum_node_count, snapshot);
@@ -1855,6 +2424,7 @@ fn walk_with_reader(
     read: &impl Fn(&Address, Instant) -> Result<NodeData>,
 ) -> std::result::Result<(), CaptureError> {
     check_deadline(deadline, Some(snapshot))?;
+    record_element_key(&key);
     if snapshot.nodes.len() >= request.maximum_node_count {
         return Err((
             "limit-reached",
@@ -1909,7 +2479,8 @@ fn walk_with_reader(
         // duplicate this id. A completed, non-truncated set is renamed below.
         let provisional_key = format!("{key}/{index}");
         let child_start = snapshot.nodes.len();
-        walk_with_reader(
+        push_address(child_address);
+        let child_result = walk_with_reader(
             child_node,
             provisional_key,
             Some(key.clone()),
@@ -1919,7 +2490,9 @@ fn walk_with_reader(
             window,
             snapshot,
             read,
-        )?;
+        );
+        pop_address();
+        child_result?;
         completed_children.push((child_start, snapshot.nodes.len(), child_id));
     }
     if !children_truncated {
@@ -1946,6 +2519,25 @@ fn walk_with_reader(
 }
 
 fn rename_subtree(nodes: &mut [Node], old_prefix: &str, new_prefix: &str) {
+    CAPTURED_ELEMENTS.with(|map| {
+        let mut captured = map.borrow_mut();
+        let prefix = old_prefix.to_string();
+        let replacement = new_prefix.to_string();
+        let keys: Vec<String> = captured.keys().cloned().collect();
+        let descendant_prefix = format!("{prefix}/");
+        let renames: Vec<(String, String, Address)> = keys
+            .into_iter()
+            .filter(|key| key == &prefix || key.starts_with(&descendant_prefix))
+            .map(|key| {
+                let new_key = format!("{replacement}{}", &key[old_prefix.len()..]);
+                let address = captured.remove(&key).expect("captured key exists");
+                (key, new_key, address)
+            })
+            .collect();
+        for (_, new_key, address) in renames {
+            captured.insert(new_key, address);
+        }
+    });
     for node in nodes {
         if node.key == old_prefix || node.key.starts_with(&format!("{old_prefix}/")) {
             node.key = format!("{new_prefix}{}", &node.key[old_prefix.len()..]);
@@ -3945,6 +4537,10 @@ mod tests {
                 maximum_node_count: Some(10),
                 timeout_ms: Some(100),
                 allow_accessibility_enable: false,
+                snapshot_id: None,
+                node_key: None,
+                action: None,
+                value: None,
             },
             &mut no_pin_state,
         );
@@ -3961,6 +4557,10 @@ mod tests {
                 maximum_node_count: Some(10),
                 timeout_ms: Some(100),
                 allow_accessibility_enable: false,
+                snapshot_id: None,
+                node_key: None,
+                action: None,
+                value: None,
             },
             &mut changed_pin,
         );
@@ -3980,6 +4580,10 @@ mod tests {
                 maximum_node_count: None,
                 timeout_ms: None,
                 allow_accessibility_enable: false,
+                snapshot_id: None,
+                node_key: None,
+                action: None,
+                value: None,
             },
             &mut state,
         );
@@ -4009,6 +4613,83 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_micros(2));
         let second = new_session_state().next_snapshot_id;
         assert!(second > first, "reststate snapshot ids must not collide: {first} {second}");
+    }
+
+    #[test]
+    fn action_names_match_in_platform_spelling() {
+        let names = vec!["click".to_string(), "Toggle".to_string(), "Show Menu".to_string()];
+        assert_eq!(choose_action_index("press", true, &names), Some(0));
+        assert_eq!(choose_action_index("toggle", true, &names), Some(1));
+        assert_eq!(choose_action_index("show-menu", false, &names), Some(2));
+    }
+
+    #[test]
+    fn plain_buttons_are_never_clicked_for_another_action() {
+        let click = vec!["click".to_string(), "press".to_string(), "show".to_string()];
+        let enabled = vec!["enabled".to_string()];
+        for action in ["toggle", "expand", "collapse", "show-menu", "scroll-into-view"] {
+            let plan = plan_action(action, &enabled);
+            assert_eq!(choose_action_index(action, plan.allow_activation, &click), None, "{action}");
+        }
+    }
+
+    #[test]
+    fn capable_controls_may_use_click() {
+        let click = vec!["click".to_string()];
+        for (action, state) in [("toggle", "checkable"), ("expand", "expandable")] {
+            let plan = plan_action(action, &[state.to_string()]);
+            assert_eq!(choose_action_index(action, plan.allow_activation, &click), Some(0));
+        }
+        let checked = plan_action("toggle", &["checked".to_string()]);
+        assert_eq!(checked.postcondition, Some(("checked", false)));
+    }
+
+    #[test]
+    fn action_errors_keep_stale_unsupported_and_timeout_apart() {
+        let later = Instant::now() + Duration::from_secs(60);
+        let stop = |name: &str| action_stop(&dbus::Error::new_custom(name, "failed"), later);
+        for name in ["UnknownObject", "ServiceUnknown"] {
+            let stopped = stop(&format!("org.freedesktop.DBus.Error.{name}"));
+            assert!(matches!(stopped, ActionStop::Error("stale-node", _)), "{stopped:?}");
+        }
+        assert!(matches!(
+            stop("org.freedesktop.DBus.Error.UnknownInterface"),
+            ActionStop::Outcome("none", "not-checked")
+        ));
+        assert!(matches!(
+            stop("org.freedesktop.DBus.Error.NoReply"),
+            ActionStop::Outcome("unknown", "not-checked")
+        ));
+    }
+
+    #[test]
+    fn stepped_values_stay_in_range_and_never_move_backwards() {
+        assert_eq!(stepped_value(50.0, 0.0, 100.0, 5.0, true), 55.0);
+        assert_eq!(stepped_value(50.0, 0.0, 100.0, 0.0, false), 49.0);
+        assert_eq!(stepped_value(98.0, 0.0, 100.0, 5.0, true), 100.0);
+        assert_eq!(stepped_value(100.0, 0.0, 100.0, 5.0, true), 100.0);
+        assert_eq!(stepped_value(50.0, 0.0, 0.0, 5.0, true), 50.0);
+    }
+
+    #[test]
+    fn unread_postconditions_are_not_reported_as_failed() {
+        assert_eq!(observed_when(Some(true)), "observed");
+        assert_eq!(observed_when(Some(false)), "not-observed");
+        assert_eq!(observed_when(None), "not-checked");
+    }
+
+    #[test]
+    fn retained_snapshot_eviction_drops_element_map() {
+        let mut state = new_session_state();
+        for _ in 0..5 {
+            let id = state.allocate_snapshot_id();
+            state.retained_elements.insert(id, HashMap::new());
+        }
+        while state.retained_snapshots.len() > 4 {
+            let evicted = state.retained_snapshots.remove(0);
+            state.retained_elements.remove(&evicted);
+        }
+        assert_eq!(state.retained_elements.len(), 4);
     }
 
 }
