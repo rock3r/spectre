@@ -1,12 +1,15 @@
 package dev.sebastiano.spectre.cli.daemon
 
 import dev.sebastiano.spectre.core.app.AppSessionErrorCode
+import dev.sebastiano.spectre.core.app.PinnedProcess
 import dev.sebastiano.spectre.recording.RecordingHandle
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -102,6 +105,49 @@ class DaemonAppCaptureTest {
             assertEquals(output.parent.toString(), entry.path)
         } finally {
             output.parent.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `cancelling the helper keeps the recording until it is finalized`() {
+        val stops = mutableListOf<String>()
+        val recording =
+            DaemonSessionRecording(
+                sessionId = "app-44-1",
+                targetPid = 44,
+                windowIdentities = { emptyList() },
+                requireScreenCaptureAccess = {},
+            )
+        val output = Files.createTempFile("app-recording-", ".mp4")
+        recording.startWith(output.toString()) { destination ->
+            object : RecordingHandle {
+                override val isStopped = false
+                override val output = destination
+
+                override fun stop() {
+                    stops += "recording"
+                    error("encoder failed")
+                }
+            }
+        }
+        val automator =
+            AppSessionAutomator(
+                sessionId = "app-44-1",
+                pinnedProcess = PinnedProcess(44, "start"),
+                backend = FakeAppSessionBackend(closeAction = { stops += "helper" }),
+                windowSelector = null,
+                recording = recording,
+            )
+        try {
+            automator.cancelHelper()
+            assertEquals(listOf("helper"), stops)
+            assertTrue(automator.recordingStatus().active)
+
+            assertFailsWith<IOException> { automator.finalizeRecording(setOf("pid-7")) }
+            automator.close()
+            assertEquals(listOf("helper", "recording"), stops)
+        } finally {
+            Files.deleteIfExists(output)
         }
     }
 }

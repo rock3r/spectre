@@ -76,14 +76,14 @@ internal class AppSessionAutomator(
     val pinnedProcess: PinnedProcess,
     private val backend: AppSessionBackend,
     private val windowSelector: AppWindowSelector?,
-) : DaemonSessionAutomator {
-    private val closed = AtomicBoolean(false)
-    private val recording =
+    private val recording: DaemonSessionRecording =
         DaemonSessionRecording(
             sessionId = sessionId,
             targetPid = pinnedProcess.pid,
-            windowIdentities = { unsupported("windowIdentities") },
-        )
+            windowIdentities = { error("app sessions select windows by native id") },
+        ),
+) : DaemonSessionAutomator {
+    private val closed = AtomicBoolean(false)
 
     fun accessibilitySnapshot(request: DaemonRequest.AccessibilityTree): DaemonResponse {
         if (closed.get()) return detachedError()
@@ -695,14 +695,17 @@ internal class AppSessionAutomator(
     override fun finalizeRecording(remainingLiveSessionIds: Set<String>): RecordingResult? =
         recording.finalizeIfActive(remainingLiveSessionIds)
 
+    /** Stops the accessibility helper so a stuck call ends. A recording keeps running. */
+    fun cancelHelper() {
+        if (closed.compareAndSet(false, true)) backend.close()
+    }
+
     override fun close() {
-        if (closed.compareAndSet(false, true)) {
-            try {
-                // The registry normally finalizes first; this covers a direct close.
-                recording.finalizeIfActive(liveSessionIds = emptySet())
-            } finally {
-                backend.close()
-            }
+        try {
+            // The registry finalizes first with the real live sessions; this covers other callers.
+            recording.finalizeIfActive(liveSessionIds = emptySet())
+        } finally {
+            cancelHelper()
         }
     }
 }

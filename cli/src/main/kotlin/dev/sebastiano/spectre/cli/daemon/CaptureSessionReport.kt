@@ -4,6 +4,22 @@ package dev.sebastiano.spectre.cli.daemon
 internal object CaptureSessionReport {
     fun forDetach(
         sessionId: String,
+        finalized: DaemonResponse.FinalizedRecording?,
+    ): DaemonResponse.Detached =
+        forDetach(
+                sessionId,
+                finalizedRecordingPath = finalized?.takeIf { it.error == null }?.outputPath,
+            )
+            .also {
+                it.diagnostics = finalized?.diagnostics
+                it.recordingError =
+                    finalized?.error?.let { error ->
+                        "Could not finalize ${finalized.outputPath}: $error"
+                    }
+            }
+
+    fun forDetach(
+        sessionId: String,
         ledger: CaptureLedger = CaptureLifecycle.ledger(),
         finalizedRecordingPath: String? = null,
     ): DaemonResponse.Detached {
