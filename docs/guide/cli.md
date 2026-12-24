@@ -371,7 +371,7 @@ Run `spectre <command> --help` for the installed option list.
 
 | Command | Purpose | Important args / defaults |
 | --- | --- | --- |
-| `windows <session-id>` | Top-level windows and popup roots | Indices used by `--window` on capture/record/focus-window |
+| `windows <session-id>` | Top-level windows and popup roots | Indices used by `--window` on capture/record/focus-window. In an app session, an index keeps its window until a window closes; use `id:<native id>` with `open --window` if windows come and go |
 | `tree <session-id>` | Current semantics nodes | Keys are ephemeral |
 | `find <session-id> <test-tag>` | Exact Compose test-tag match | Single snapshot; does not wait |
 | `find-text <session-id> <text>` | Find by visible/editable text | Exact match by default; `--substring` for contains |
