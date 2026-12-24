@@ -431,13 +431,18 @@ jobs:
           for target in "$TARGET"; do
             cp "cli/build/construo/distributions/${target}/spectre-${target}.zip" \
               "$RUNNER_TEMP/mac-cli-bundles/spectre-${target}.zip"
+            bash .github/scripts/verify-cli-archive.sh \
+              "$RUNNER_TEMP/mac-cli-bundles/spectre-${target}.zip" --record
           done
 
       - name: Upload signed and notarised macOS CLI bundles
         uses: actions/upload-artifact@v4
         with:
           name: mac-cli-${{ matrix.target }}
-          path: ${{ runner.temp }}/mac-cli-bundles/spectre-${{ matrix.target }}.zip
+          path: |
+            ${{ runner.temp }}/mac-cli-bundles/spectre-${{ matrix.target }}.zip
+            ${{ runner.temp }}/mac-cli-bundles/spectre-${{ matrix.target }}.zip.sha256
+            ${{ runner.temp }}/mac-cli-bundles/spectre-${{ matrix.target }}.zip.bytes
           if-no-files-found: error
           retention-days: 7
 
@@ -461,16 +466,22 @@ jobs:
     needs: mac-cli-bundles
     runs-on: ubuntu-latest
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
       - name: Download both native-CPU bundles
         uses: actions/download-artifact@v4
         with:
           pattern: mac-cli-macos*
           merge-multiple: true
           path: ${{ runner.temp }}/mac-cli-bundles
-      - name: Require both release targets
+      - name: Require and verify both release targets
         run: |
-          test -f "$RUNNER_TEMP/mac-cli-bundles/spectre-macosX64.zip"
-          test -f "$RUNNER_TEMP/mac-cli-bundles/spectre-macosArm64.zip"
+          for archive in "$RUNNER_TEMP/mac-cli-bundles/spectre-macosX64.zip" \
+            "$RUNNER_TEMP/mac-cli-bundles/spectre-macosArm64.zip"; do
+            test -f "$archive"
+            bash .github/scripts/verify-cli-archive.sh "$archive" \
+              --expect-sha256 "${archive}.sha256" --expect-size "${archive}.bytes"
+          done
       - name: Upload merged macOS CLI bundles
         uses: actions/upload-artifact@v4
         with:

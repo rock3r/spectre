@@ -171,6 +171,25 @@ val verifyReleaseVersionScript by
         outputs.upToDateWhen { false }
     }
 
+val verifyReleaseArchiveScript by
+    tasks.registering(Exec::class) {
+        description = "Runs contract tests for the release CLI archive integrity/checksum verifier."
+        group = "verification"
+        workingDir = rootProject.layout.projectDirectory.asFile
+        commandLine("bash", ".github/scripts/test-verify-cli-archive.sh")
+        onlyIf("Unix host with bash") {
+            !System.getProperty("os.name").orEmpty().startsWith("Windows")
+        }
+        inputs
+            .files(
+                ".github/scripts/verify-cli-archive.sh",
+                ".github/scripts/test-verify-cli-archive.sh",
+                ".github/scripts/fixtures/truncated-cli.zip",
+            )
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        outputs.upToDateWhen { false }
+    }
+
 val verifyMacosCliBundleReleaseContract by
     tasks.registering(Exec::class) {
         description =
@@ -350,6 +369,7 @@ tasks.named("check") {
         verifyHomebrewFormulaInstallSemantics,
         verifyCliPackageManifestHostDeps,
         verifyReleaseVersionScript,
+        verifyReleaseArchiveScript,
         verifyMacosCliBundleReleaseContract,
         verifyWindowsReleaseSmokeScript,
         verifyWindowsCheckTimeout,

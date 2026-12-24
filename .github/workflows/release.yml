@@ -202,12 +202,16 @@ jobs:
           jar tf "$app_jar" | grep -Fxq native/windows/arm64/spectre-window-capture.exe
           "$launcher" --version
           "$launcher" --help >/dev/null
+          bash .github/scripts/verify-cli-archive.sh "$archive" --record
 
       - name: Upload native Windows CLI
         uses: actions/upload-artifact@v4
         with:
           name: cli-windowsX64
-          path: cli/build/construo/distributions/windowsX64/spectre-windowsX64.zip
+          path: |
+            cli/build/construo/distributions/windowsX64/spectre-windowsX64.zip
+            cli/build/construo/distributions/windowsX64/spectre-windowsX64.zip.sha256
+            cli/build/construo/distributions/windowsX64/spectre-windowsX64.zip.bytes
           if-no-files-found: error
           retention-days: 7
 
@@ -246,11 +250,15 @@ jobs:
           chmod +x "$launcher"
           "$launcher" --version
           "$launcher" --help >/dev/null
+          bash .github/scripts/verify-cli-archive.sh "$archive" --record
       - name: Upload native Linux aarch64 CLI
         uses: actions/upload-artifact@v4
         with:
           name: cli-linuxArm64
-          path: cli/build/construo/distributions/linuxArm64/spectre-linuxArm64.zip
+          path: |
+            cli/build/construo/distributions/linuxArm64/spectre-linuxArm64.zip
+            cli/build/construo/distributions/linuxArm64/spectre-linuxArm64.zip.sha256
+            cli/build/construo/distributions/linuxArm64/spectre-linuxArm64.zip.bytes
           if-no-files-found: error
           retention-days: 7
 
@@ -357,14 +365,21 @@ jobs:
           chmod +x "$launcher"
           "$launcher" --version
           "$launcher" --help >/dev/null
+          bash .github/scripts/verify-cli-archive.sh "$archive" --record
 
       - name: Require all five validated release assets before publication
         run: |
-          test -f cli/build/construo/distributions/linuxX64/spectre-linuxX64.zip
-          test -f "$RUNNER_TEMP/native-cli-bundles/spectre-linuxArm64.zip"
-          test -f "$RUNNER_TEMP/native-cli-bundles/spectre-windowsX64.zip"
-          test -f "$RUNNER_TEMP/mac-cli-bundles/spectre-macosX64.zip"
-          test -f "$RUNNER_TEMP/mac-cli-bundles/spectre-macosArm64.zip"
+          verify() {
+            local archive="$1"
+            test -f "$archive"
+            bash .github/scripts/verify-cli-archive.sh "$archive" \
+              --expect-sha256 "${archive}.sha256" --expect-size "${archive}.bytes"
+          }
+          verify cli/build/construo/distributions/linuxX64/spectre-linuxX64.zip
+          verify "$RUNNER_TEMP/native-cli-bundles/spectre-linuxArm64.zip"
+          verify "$RUNNER_TEMP/native-cli-bundles/spectre-windowsX64.zip"
+          verify "$RUNNER_TEMP/mac-cli-bundles/spectre-macosX64.zip"
+          verify "$RUNNER_TEMP/mac-cli-bundles/spectre-macosArm64.zip"
 
       - name: Publish signed artefacts to Sonatype Central Portal
         env:
