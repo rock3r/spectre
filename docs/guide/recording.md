@@ -141,7 +141,7 @@ Expected results by platform:
   Runtime users need .NET 8 Desktop Runtime and Windows App Runtime 1.8 installed.
 - **Linux Xorg/Xvfb** — run from a real Xorg/Xvfb display with `DISPLAY` set and
   `spectre-recording-linux` on the runtime classpath. The task uses the Linux helper's
-  GStreamer `ximagesrc` path, so keep the smoke window visible/frontmost. Open the printed
+  GStreamer `ximagesrc` path, so do not minimize the smoke window. Open the printed
   PNG and confirm it contains the smoke window. Do not force this smoke through XWayland
   inside a native Wayland compositor: Mutter's XWayland root framebuffer is black even though
   the pointer is visible. Normal Wayland sessions should validate the portal route below.

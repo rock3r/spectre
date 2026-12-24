@@ -160,6 +160,8 @@ private class CaptureSession : AutoCloseable {
     private val fixture: Process =
         ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                // With Direct3D, Swing windows can stay white on screen on some Windows machines.
+                "-Dsun.java2d.d3d=false",
                 "-cp",
                 System.getProperty("java.class.path"),
                 "dev.sebastiano.spectre.cli.daemon.AppWindowCaptureFixture",

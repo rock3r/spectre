@@ -368,8 +368,9 @@ same window-scoped still. If the backend is missing, or the helper cannot actual
 Linux without `gst-launch-1.0`, or GitHub Actions hosted Windows, which has no interactive
 desktop for WGC), `capture()` fails. It never substitutes a Robot crop of whatever sits under
 the window. For attached applications, `spectre capture` takes the still in the daemon instead;
-see [Atomic capture — Attached applications](capture.md#attached-applications). On Linux
-X11/Xvfb native stills read visible framebuffer pixels; keep the target frontmost. Settle the UI
+see [Atomic capture — Attached applications](capture.md#attached-applications). Other
+windows that cover the target do not appear in the still. On Linux X11 without a compositor, the app
+must draw the covered part again first, and the still fails if it does not. Settle the UI
 (`waitForIdle` / `waitForVisualIdle`) before `capture()` so the semantics snapshot and PNG stay a
 usable pair across one-shot native still latency.
 
