@@ -28,10 +28,12 @@ internal interface IAccessibilityActionElement
     string? ToggleState { get; }
     /// <summary>Partially expanded is neither expanded nor collapsed.</summary>
     ExpandCollapseState? Expansion { get; }
+    bool? IsSelected { get; }
     string? EditableText { get; }
     AccessibilityRange? EditableRange { get; }
     void Invoke();
     void Toggle();
+    void Select();
     void SetExpanded(bool expanded);
     void SetText(string text);
     void SetRange(double value);
@@ -89,7 +91,14 @@ internal static class AccessibilityActionRunner
         switch (action)
         {
             case "press":
-                return element.CanInvoke ? submit(element.Invoke, null) : AccessibilityActionOutcome.Refused;
+                if (element.CanInvoke) return submit(element.Invoke, null);
+                // Radio buttons, tabs and list items are usually selected instead of invoked.
+                return element.IsSelected switch
+                {
+                    null => AccessibilityActionOutcome.Refused,
+                    true => AccessibilityActionOutcome.AlreadyDone,
+                    false => submit(element.Select, () => element.IsSelected),
+                };
             case "scroll-into-view":
                 return element.CanScrollIntoView ? submit(element.ScrollIntoView, null) : AccessibilityActionOutcome.Refused;
             case "focus":
@@ -178,6 +187,9 @@ internal sealed class UiaActionElement(AutomationElement element) : IAccessibili
         Pattern<ExpandCollapsePattern>(ExpandCollapsePattern.Pattern)?.Current.ExpandCollapseState is { } state &&
         state != ExpandCollapseState.LeafNode ? state : null;
 
+    public bool? IsSelected =>
+        Pattern<SelectionItemPattern>(SelectionItemPattern.Pattern)?.Current.IsSelected;
+
     public string? EditableText =>
         Pattern<ValuePattern>(ValuePattern.Pattern) is { Current: { IsReadOnly: false } current } ? current.Value ?? "" : null;
 
@@ -188,6 +200,7 @@ internal sealed class UiaActionElement(AutomationElement element) : IAccessibili
 
     public void Invoke() => Required<InvokePattern>(InvokePattern.Pattern).Invoke();
     public void Toggle() => Required<TogglePattern>(TogglePattern.Pattern).Toggle();
+    public void Select() => Required<SelectionItemPattern>(SelectionItemPattern.Pattern).Select();
     public void SetText(string text) => Required<ValuePattern>(ValuePattern.Pattern).SetValue(text);
     public void SetRange(double value) => Required<RangeValuePattern>(RangeValuePattern.Pattern).SetValue(value);
     public void ScrollIntoView() => Required<ScrollItemPattern>(ScrollItemPattern.Pattern).ScrollIntoView();
