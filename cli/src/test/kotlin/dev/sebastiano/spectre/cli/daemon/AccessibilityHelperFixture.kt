@@ -51,6 +51,7 @@ object AccessibilityHelperFixture {
                 println("""{"ok":false,"error":"could not start missing"}""")
             }
             "launcher-dies" -> readln()
+            "silent" -> System.`in`.readAllBytes()
             "ready" -> {
                 val directory = Path.of(args[1])
                 Files.writeString(
