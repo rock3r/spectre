@@ -62,6 +62,23 @@ EXPECTED = {
         "scroll a button into view": SENT,
         "show a menu that is not there": REFUSED,
     },
+    # AccessKit's macOS adapter offers no expand operation and no menu.
+    "Darwin": {
+        "press a button": SENT,
+        "press a disabled button": REFUSED,
+        "focus a text field": OBSERVED,
+        "set a text value": OBSERVED,
+        "toggle a checkbox": OBSERVED,
+        "increment a slider": OBSERVED,
+        "decrement a slider": OBSERVED,
+        "set a slider value": OBSERVED,
+        "expand a disclosure": REFUSED,
+        "expand it again": REFUSED,
+        "collapse a disclosure": REFUSED,
+        "press a radio button": SENT,
+        "scroll a button into view": SENT,
+        "show a menu that is not there": REFUSED,
+    },
     # AccessKit's AT-SPI adapter offers no editable text, expand or scroll operation. The fixture
     # window never becomes active without a window manager, so it does not report the new focus.
     "Linux": {
@@ -193,6 +210,7 @@ def main():
         pin = session.ask("pin", pid=fixture.pid)
         if not pin["ok"]:
             raise AssertionError(f"could not pin the fixture: {pin}")
+        print(f"     nodes before the first action: {len(session.snapshot()[1])} distinct ids")
         for step, node_id, action, value in STEPS:
             check(step, session.act(node_id, action, value), expected[step])
 
