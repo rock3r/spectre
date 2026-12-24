@@ -39,6 +39,8 @@ public enum HelperRelay {
     static func needsRelay(arguments: [String], isApp: Bool, isWorker: Bool,
                            screenRecording: () -> Bool, accessibility: () -> Bool) -> Bool {
         guard isApp, !isWorker else { return false }
+        // It must stay a child of the daemon, and it needs no permission itself.
+        if arguments == ["app-launcher"] { return false }
         if arguments == ["accessibility-snapshot"] || arguments == ["accessibility-session"] {
             return !accessibility()
         }
