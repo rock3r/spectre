@@ -87,6 +87,9 @@ public constructor(
             }
         }
 
+    /** Tells this server's socket file from one that another daemon bound at the same path. */
+    private val socketIdentity: Any? = readSocketIdentity(socketPath)
+
     private val acceptThread: Thread =
         Thread(::acceptLoop, "spectre-daemon-accept").apply {
             isDaemon = true
@@ -426,6 +429,9 @@ public constructor(
                 // Otherwise a
                 // successor can bind after close and before this server unlinks the path.
                 withStaleSocketRecoveryLock {
+                    // Read before the channel closes: until then the OS cannot reuse the file id.
+                    val ownsSocket =
+                        socketIdentity == null || readSocketIdentity(socketPath) == socketIdentity
                     try {
                         serverChannel.close()
                     } finally {
@@ -433,7 +439,7 @@ public constructor(
                         // attempted.
                         // Retrying after releasing the lock could unlink a successor
                         // daemon.
-                        runCatching { Files.deleteIfExists(socketPath) }
+                        if (ownsSocket) runCatching { Files.deleteIfExists(socketPath) }
                     }
                 }
             }
@@ -471,6 +477,16 @@ public constructor(
         }
     }
 }
+
+/**
+ * The file key, or the modification time on Windows, which has no file keys. NTFS can give a file
+ * the creation time of one that was just deleted at the same path, so that time cannot be used.
+ */
+private fun readSocketIdentity(socketPath: Path): Any? = runCatching {
+    Files.readAttributes(socketPath, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+}
+    .getOrNull()
+    ?.let { it.fileKey() ?: it.lastModifiedTime() }
 
 private fun protocolHandshakeRequired(): DaemonResponse.Error =
     DaemonResponse.Error(
