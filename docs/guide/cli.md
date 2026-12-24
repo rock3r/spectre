@@ -536,7 +536,7 @@ so run it only with a person at the machine.
 
 | Platform | `permissions check` | `permissions request` |
 | --- | --- | --- |
-| macOS | Screen Recording TCC preflight; exit **1** if not granted | May open the system grant flow / helper guide |
+| macOS | Screen Recording TCC preflight; exit **1** if not granted | Opens System Settings with a step-by-step panel for Screen Recording, then Accessibility (only app sessions need it) |
 | Linux Wayland | Reports the RemoteDesktop portal grant: stored restore token, running session; exit **1** if missing | Opens the Share / Allow remote interaction dialog once if no grant is stored, stores it, and keeps the session running. `--timeout <seconds>` sets the wait for each dialog step (default 300) |
 | Other | Not needed; exit 0 | Not needed; exit 0 |
 

@@ -625,10 +625,15 @@ Look for patterns such as `Sandbox: java(...) deny(1) mach-lookup`,
   spectre permissions request   # guided window if not granted
   ```
 
-  The request command opens a small guide: Open Settings (Screen Recording deep
-  link), drag the helper icon into the list if missing, wait until the UI shows
-  **Done ✓**, then close. Capture/record paths never open this guide themselves;
-  they fail fast with a structured error agents can relay.
+  The request command opens System Settings and shows the next clicks in a small panel
+  beside it: first Screen Recording, then Accessibility, which only app sessions need. Close
+  the panel to stop at any point. Capture/record paths never open this guide themselves; they
+  fail fast with a structured error agents can relay.
+- **Accessibility on macOS 27.3 and later.** The pane is called **System & App Protection
+  Override**, and you allow control per app. Click **+**, choose Spectre Capture Helper, click
+  **Choose Apps**, add the app you test and set it to **Always**. Add each further app the same
+  way: the guide stops once any one app is allowed. An app that is not allowed gives
+  `permission-missing`.
 - **Settings row should say Spectre Capture Helper.** A Terminal/IntelliJ/java row identifies
   the spawning app.
   If only the spawning app appears, upgrade Spectre and unset

@@ -32,9 +32,10 @@ public object MacOsScreenCaptureAccess {
         preflight(HelperBinaryExtractor(), DefaultProcessFactory)
 
     /**
-     * Human-only guided permission flow (#192). Launches the helper's SwiftUI guide window when
-     * Screen Recording is missing; returns immediately if already granted. **Never call from
-     * automated capture/recording paths** — those must use [requireGranted] / [preflight] only.
+     * Human-only guided permission flow (#192). Runs the helper's guide, which explains Screen
+     * Recording and then Accessibility, and ends at once if the helper has both. The result reports
+     * Screen Recording. **Never call from automated capture/recording paths** — those must use
+     * [requireGranted] / [preflight] only.
      */
     public fun request(): ScreenCaptureAccessResult =
         request(HelperBinaryExtractor(), DefaultProcessFactory)
@@ -73,13 +74,9 @@ public object MacOsScreenCaptureAccess {
         isMacOs: () -> Boolean = ::isMacOs,
     ): ScreenCaptureAccessResult {
         if (!isMacOs()) return ScreenCaptureAccessResult.notApplicable()
-        // Prefer the guided SwiftUI flow (#192). If already granted, skip the window.
         val helperPath = helperExtractor.extract()
-        val existing = preflight(helperExtractor, processFactory, isMacOs)
-        if (existing.granted) {
-            markPreviouslyGranted(helperPath)
-            return existing
-        }
+        // The guide checks the helper's own permissions, and Accessibility too, so it always runs.
+        // A preflight here could pass on the permission of the program that started this JVM.
         // Re-approval copy when a prior successful grant was recorded for this helper install.
         val reapproval = wasPreviouslyGranted(helperPath)
         val result =
