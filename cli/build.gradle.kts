@@ -596,6 +596,10 @@ tasks.withType<Test>().configureEach {
     providers.systemProperty("spectre.cli.distributionExecutable").orNull?.let { executable ->
         systemProperty("spectre.cli.distributionExecutable", executable)
     }
+    // Opt-in for AppWindowCaptureLiveTest, which needs a desktop that allows screen capture.
+    providers.systemProperty("spectre.app.capture.live").orNull?.let { live ->
+        systemProperty("spectre.app.capture.live", live)
+    }
     // Same opt-in as :agent:test Windows attach UI e2e. Hosted windows-latest stays skip-safe;
     // Mattone / interactive desktops pass -Pspectre.agent.attachE2e.allowWindows=true for
     // DaemonFixtureIntegrationTest MCP/CLI fixture cells (#414).

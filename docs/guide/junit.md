@@ -307,8 +307,7 @@ and [failure video](#failure-video) provide separate diagnostics.
 
 Prefer a window-scoped `automator.screenshot(windowIndex = …)` when `spectre-recording`
 and the OS helper are on the test runtime classpath. Region and node stills can clip or
-include occlusion; Linux X11 window capture is frontmost-window; embedded Swing/Jewel
-panels may not have a native window handle. Settle the UI first
+include occlusion; embedded Swing/Jewel panels may not have a native window handle. Settle the UI first
 (`waitForVisualIdle()`).
 
 ```kotlin
