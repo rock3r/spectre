@@ -173,4 +173,44 @@ final class WindowFrameSelectorTests: XCTestCase {
             XCTAssertTrue((error as? CLIError)?.message.contains("2 windows") == true)
         }
     }
+
+    func testWindowIdSelectorPicksThatWindowAndChecksItsOwner() throws {
+        let frame = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let candidates = [
+            WindowCandidate(id: "a", windowId: 100, pid: 42, title: "Same", frame: frame),
+            WindowCandidate(id: "b", windowId: 101, pid: 42, title: "Same", frame: frame),
+            WindowCandidate(id: "c", windowId: 102, pid: 7, title: "Same", frame: frame),
+        ]
+
+        XCTAssertEqual(try selectWindow(candidates, pid: 42, selector: .windowId(101)), "b")
+        XCTAssertNil(try selectWindow(candidates, pid: 42, selector: .windowId(102)))
+        XCTAssertNil(try selectWindow(candidates, pid: 42, selector: .windowId(999)))
+    }
+
+    func testArgumentsAcceptWindowIdOnItsOwn() throws {
+        let args = try Arguments.parse([
+            "spectre-screencapture", "--pid", "123", "--window-id", "4711",
+            "--output", "/tmp/out.mp4",
+        ])
+
+        XCTAssertEqual(args.windowId, 4711)
+        XCTAssertNil(args.titleContains)
+        XCTAssertNil(args.frame)
+    }
+
+    func testArgumentsRejectInvalidOrCombinedWindowIds() {
+        for extra in [
+            ["--window-id", "0"], ["--window-id", "nope"],
+            ["--window-id", "1", "--title-contains", "Main"],
+            ["--window-id", "1", "--frame", "0,0,10,10"],
+        ] {
+            XCTAssertThrowsError(
+                try Arguments.parse(
+                    ["spectre-screencapture", "--pid", "123", "--output", "/tmp/out.mp4"] + extra),
+                "\(extra)"
+            ) { error in
+                XCTAssertEqual((error as? CLIError)?.code, 2)
+            }
+        }
+    }
 }

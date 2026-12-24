@@ -602,6 +602,8 @@ enum WindowSelector {
 /// The window-server facts the selector needs, detached from `SCWindow` so it can be tested.
 struct WindowCandidate<ID> {
     let id: ID
+    /// The window-server id, kept apart from `id`, which may be an `SCWindow`.
+    var windowId: CGWindowID? = nil
     let pid: pid_t
     let title: String?
     let frame: CGRect
@@ -632,7 +634,7 @@ func selectWindow<ID>(
         }
         return matches.first?.id
     case .windowId(let windowId):
-        return owned.first { $0.id == windowId }?.id
+        return owned.first { $0.windowId == windowId }?.id
     case .frame(let frame):
         let matches = owned.filter { frame.matches($0.frame) }
         if matches.count > 1 {
@@ -699,7 +701,8 @@ func onScreenWindowCandidates() -> [WindowCandidate<CGWindowID>] {
             return nil
         }
         return WindowCandidate(
-            id: CGWindowID(number.uint32Value), pid: owner.int32Value,
+            id: CGWindowID(number.uint32Value), windowId: CGWindowID(number.uint32Value),
+            pid: owner.int32Value,
             title: info[kCGWindowName as String] as? String, frame: bounds)
     }
 }
@@ -905,7 +908,8 @@ final class Recorder {
             let candidates = content.windows.compactMap { window -> WindowCandidate<SCWindow>? in
                 guard let owner = window.owningApplication?.processID else { return nil }
                 return WindowCandidate(
-                    id: window, pid: owner, title: window.title, frame: window.frame)
+                    id: window, windowId: window.windowID, pid: owner, title: window.title,
+                    frame: window.frame)
             }
             if let match = try selectWindow(candidates, pid: pid, selector: selector) {
                 return match

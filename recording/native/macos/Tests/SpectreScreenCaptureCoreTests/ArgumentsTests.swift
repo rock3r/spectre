@@ -201,7 +201,7 @@ final class ArgumentsTests: XCTestCase {
     func testArgumentsRejectWindowFrameOnRegionScreenshot() {
         assertInvalidRegionArguments(
             ["--mode", "screenshot", "--frame", "0,0,2,2"],
-            message: "--frame is only valid with --source window")
+            message: "--frame and --window-id are only valid with --source window")
     }
 
     private func assertInvalidRegionArguments(
