@@ -70,11 +70,23 @@ class NativeLaunchedAppTest {
         assertEquals(tool.toString(), NativeLaunchedApp.resolveProgram(spec("./$name")))
     }
 
-    private fun spec(vararg command: String) =
+    @Test
+    fun `relative PATH entries are read from the caller's directory`() {
+        val name = if (System.getProperty("os.name").startsWith("Windows")) "tool.exe" else "tool"
+        val tool = Files.createFile(Files.createDirectory(directory.resolve("bin")).resolve(name))
+        tool.toFile().setExecutable(true)
+
+        assertEquals(
+            tool.toString(),
+            NativeLaunchedApp.resolveProgram(spec("tool", searchPath = "bin")),
+        )
+    }
+
+    private fun spec(vararg command: String, searchPath: String = directory.toString()) =
         AppLaunchSpec(
             command.toList(),
             directory.toString(),
-            mapOf("PATH" to directory.toString()),
+            mapOf("PATH" to searchPath),
             directory.resolve("stdout.log"),
             directory.resolve("stderr.log"),
         )

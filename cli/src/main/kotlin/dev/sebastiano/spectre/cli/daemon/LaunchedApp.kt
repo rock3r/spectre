@@ -165,21 +165,23 @@ private constructor(
          */
         internal fun resolveProgram(spec: AppLaunchSpec): String {
             val program = spec.command.first()
+            val base = Path.of(spec.directory.orEmpty())
             if ('/' in program || '\\' in program) {
-                val path = Path.of(program)
-                val directory = spec.directory
-                return if (path.isAbsolute || directory == null) program
-                else Path.of(directory).resolve(path).normalize().toString()
+                return base.resolve(program).normalize().toString()
             }
             val path = spec.environment.entries.firstOrNull { it.key.equals("PATH", true) }?.value
             val names = if (isWindows()) listOf("$program.exe", program) else listOf(program)
             return path
                 .orEmpty()
                 .split(java.io.File.pathSeparatorChar)
-                .filter(String::isNotBlank)
-                .flatMap { entry -> names.map { name -> runCatching { Path.of(entry, name) } } }
+                // On Unix an empty entry means the current directory.
+                .filter { it.isNotBlank() || !isWindows() }
+                .flatMap { entry ->
+                    names.map { name -> runCatching { base.resolve(entry).resolve(name) } }
+                }
                 .mapNotNull { it.getOrNull() }
                 .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
+                ?.normalize()
                 ?.toString() ?: program
         }
 
