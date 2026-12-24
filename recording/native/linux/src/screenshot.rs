@@ -3,6 +3,7 @@
 use crate::gst::{build_pipewire_png_argv, build_x11_png_argv, X11CaptureTarget};
 use crate::portal::{self, DEFAULT_RESPONSE_TIMEOUT};
 use crate::protocol::{CaptureBackend, CaptureTarget, Event, ScreenshotCommand, SourceType};
+use crate::x11_offscreen::OffscreenWindow;
 use crate::x11_window::X11WindowSelector;
 use anyhow::{Context, Result};
 use nix::fcntl::{fcntl, FcntlArg, FdFlag};
@@ -20,7 +21,8 @@ pub fn run(command: ScreenshotCommand, events: mpsc::Sender<Event>) -> Result<()
     match command.backend {
         CaptureBackend::X11 => {
             crate::x11_window::reject_xwayland_display(command.display_name.as_deref())?;
-            let argv = build_x11_screenshot_argv(&command, &output)?;
+            // Held until the pipeline has finished, so the window keeps its own pixels.
+            let (argv, _offscreen) = build_x11_screenshot_argv(&command, &output)?;
             run_gst_oneshot(&argv)
                 .with_context(|| format!("running screenshot pipeline: {argv:?}"))?;
         }
@@ -38,7 +40,11 @@ pub fn run(command: ScreenshotCommand, events: mpsc::Sender<Event>) -> Result<()
     Ok(())
 }
 
-fn build_x11_screenshot_argv(command: &ScreenshotCommand, output: &PathBuf) -> Result<Vec<String>> {
+fn build_x11_screenshot_argv(
+    command: &ScreenshotCommand,
+    output: &PathBuf,
+) -> Result<(Vec<String>, Option<OffscreenWindow>)> {
+    let mut offscreen = None;
     let capture_cursor = matches!(
         command.cursor_mode,
         Some(crate::protocol::CursorMode::Embedded)
@@ -72,13 +78,14 @@ fn build_x11_screenshot_argv(command: &ScreenshotCommand, output: &PathBuf) -> R
                 "[helper] resolved X11 screenshot window xid=0x{:x} size={}x{}",
                 resolved.xid, resolved.width, resolved.height
             );
+            offscreen = Some(OffscreenWindow::redirect(display_name, resolved.xid)?);
             X11CaptureTarget::Window {
                 display_name: command.display_name.clone(),
                 xid: resolved.xid,
             }
         }
     };
-    build_x11_png_argv(target, capture_cursor, output)
+    Ok((build_x11_png_argv(target, capture_cursor, output)?, offscreen))
 }
 
 fn run_wayland_screenshot(command: &ScreenshotCommand, output: &PathBuf) -> Result<()> {

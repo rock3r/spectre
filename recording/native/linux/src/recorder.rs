@@ -302,6 +302,8 @@ fn run_x11(start: StartCommand, events: mpsc::Sender<Event>) -> Result<()> {
             .context("validating X11 region before starting ximagesrc")?;
     }
     crate::x11_window::reject_xwayland_display(start.display_name.as_deref())?;
+    // Held until the encoder has exited, so the window keeps its own pixels.
+    let mut _offscreen = None;
     let (target, stream_size, stream_position) = match start.target {
         CaptureTarget::Region => (
             X11CaptureTarget::Region {
@@ -344,6 +346,10 @@ fn run_x11(start: StartCommand, events: mpsc::Sender<Event>) -> Result<()> {
                 "[helper] resolved X11 window xid=0x{:x} size={}x{}",
                 resolved.xid, resolved.width, resolved.height
             );
+            _offscreen = Some(crate::x11_offscreen::OffscreenWindow::redirect(
+                start.display_name.as_deref(),
+                resolved.xid,
+            )?);
             (
                 X11CaptureTarget::Window {
                     display_name: start.display_name.clone(),

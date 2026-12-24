@@ -30,6 +30,7 @@ mod screenshot;
 mod session;
 mod session_lock;
 mod stream_region;
+mod x11_offscreen;
 mod x11_window;
 
 use anyhow::Result;

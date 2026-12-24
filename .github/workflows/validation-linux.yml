@@ -288,6 +288,31 @@ jobs:
           PY
         shell: bash
 
+      - name: Capture covered and same-titled windows by XID under Xvfb
+        # AppWindowCaptureLiveTest skips without its property, so the check below requires that
+        # nothing was skipped. No compositor runs here, which is the hard case for a covered window.
+        if: always()
+        env:
+          XDG_SESSION_TYPE: x11
+        run: |
+          sudo apt-get install -y openbox gstreamer1.0-plugins-ugly ffmpeg
+          xvfb-run -a -s "-screen 0 1280x900x24" bash -euo pipefail -c '
+            openbox &
+            ./gradlew --no-daemon :cli:test --tests "*AppWindowCaptureLiveTest*" --rerun \
+              -Dspectre.app.capture.live=true
+            kill %1
+          '
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = "cli/build/test-results/test/TEST-dev.sebastiano.spectre.cli.daemon.AppWindowCaptureLiveTest.xml"
+          suite = ET.parse(path).getroot()
+          counts = {key: int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped")}
+          print("tests={tests} failures={failures} errors={errors} skipped={skipped}".format(**counts))
+          bad = counts["failures"] + counts["errors"] + counts["skipped"]
+          raise SystemExit(0 if counts["tests"] and not bad else 1)
+          PY
+        shell: bash
+
       - name: Smoke the unpacked CLI distribution against the Compose fixture
         # This is deliberately separate from the classpath-based integration test above: it
         # proves the archive's generated launcher, embedded agent runtime, and fat JAR work
