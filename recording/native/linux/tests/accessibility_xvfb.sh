@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The AT-SPI launcher binds its socket under XDG_RUNTIME_DIR even inside dbus-run-session. Without
+# a private directory, this test replaces and then deletes the desktop session's own socket.
+if [[ -z ${SPECTRE_XVFB_PRIVATE_RUNTIME:-} ]]; then
+  runtime=$(mktemp -d "${TMPDIR:-/tmp}/spectre-atspi.XXXXXX")
+  result=0
+  SPECTRE_XVFB_PRIVATE_RUNTIME=1 XDG_RUNTIME_DIR=$runtime \
+    dbus-run-session -- "$BASH" "${BASH_SOURCE[0]}" "$@" || result=$?
+  # Bus services exit just after their bus and may still be writing here. Leftovers are not a failure.
+  for _ in {1..20}; do rm -rf "$runtime" 2>/dev/null && break; sleep .1; done
+  exit "$result"
+fi
+
 : "${FIXTURE_CHECKOUT:?point FIXTURE_CHECKOUT at the checkout containing fixtures/accesskit}"
 helper=${SPECTRE_HELPER:-target/debug/spectre-wayland-helper}
 fixture="$FIXTURE_CHECKOUT/fixtures/accesskit/target/debug/spectre-accesskit-fixture"
