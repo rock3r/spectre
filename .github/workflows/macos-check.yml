@@ -16,8 +16,8 @@ name: macOS check
 #   - `:recording:check` runs here too as a side effect of `:check`, so this overlaps with
 #     `macos.yml`'s focused job. That's OK — the focused job is faster + has its own Swift
 #     helper-build step, so it stays the primary signal for recording-only changes.
-#   - End-to-end SCK recording isn't exercised here either (CI runners don't have Screen
-#     Recording TCC); the helper contract test stays unchanged.
+#   - `AppWindowCaptureLiveTest` takes real stills and a recording here: GitHub's macOS images allow
+#     Screen Recording for the runner agent, and the helper inherits that.
 
 on:
   pull_request:

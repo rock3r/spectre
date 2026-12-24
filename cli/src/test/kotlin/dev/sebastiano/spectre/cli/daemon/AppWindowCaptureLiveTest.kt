@@ -177,6 +177,7 @@ private class CaptureSession : AutoCloseable {
             check(ready == CAPTURE_FIXTURE_READY) { "fixture did not start: $ready" }
             sessionId =
                 assertIs<DaemonResponse.Opened>(handle(DaemonRequest.Open(fixture.pid()))).sessionId
+            awaitWindows()
         } catch (failure: Throwable) {
             close()
             throw failure
@@ -189,10 +190,22 @@ private class CaptureSession : AutoCloseable {
 
     fun handle(request: DaemonRequest): DaemonResponse = registry.handle(request)
 
-    fun windows(title: String): List<AppWindowSummary> =
-        assertIs<DaemonResponse.AppWindows>(handle(DaemonRequest.Windows(sessionId)))
-            .windows
-            .filter { it.title == title }
+    fun windows(title: String): List<AppWindowSummary> = windows().filter { it.title == title }
+
+    private fun windows(): List<AppWindowSummary> =
+        assertIs<DaemonResponse.AppWindows>(handle(DaemonRequest.Windows(sessionId))).windows
+
+    /** The system can list a window some time after the toolkit has shown it. */
+    private fun awaitWindows() {
+        val expected = listOf(COVER_TITLE, SHARED_TITLE, SHARED_TITLE)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PAINT_WAIT_MS)
+        while (true) {
+            val titles = windows().mapNotNull { it.title }.sorted()
+            if (titles == expected) return
+            check(System.nanoTime() < deadline) { "expected $expected, listed $titles" }
+            Thread.sleep(100)
+        }
+    }
 
     /** The colour of the window in its own still. Waits, because a new window is painted late. */
     fun awaitStill(window: AppWindowSummary): String {
