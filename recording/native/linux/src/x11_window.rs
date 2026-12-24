@@ -272,9 +272,16 @@ pub fn resolve_xid_window(display_name: Option<&str>, xid: u64) -> Result<Resolv
         if xid == root {
             bail!("X11 window_xid must name a client window, not the root window");
         }
-        let Some((width, height, map_state)) =
-            window_geometry(&api, display, xid as c_ulong)?
-        else {
+        // Xlib's default handler exits the process on BadWindow, so trap it for this lookup.
+        X11_ERROR_TRAPPED.store(false, Ordering::SeqCst);
+        let previous = (api.set_error_handler)(Some(trap_x11_error));
+        let geometry = window_geometry(&api, display, xid as c_ulong);
+        (api.sync)(display, 0);
+        (api.set_error_handler)(std::mem::transmute::<*mut c_void, Option<XErrorHandler>>(
+            previous,
+        ));
+        let trapped = X11_ERROR_TRAPPED.swap(false, Ordering::SeqCst);
+        let Some((width, height, map_state)) = geometry?.filter(|_| !trapped) else {
             bail!("X11 window {xid:#x} was not found");
         };
         if map_state != IS_VIEWABLE {
@@ -1889,7 +1896,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("not be found") || err.contains("not viewable"),
+            err.contains("was not found"),
             "unexpected error: {err}"
         );
     }

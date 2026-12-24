@@ -15,15 +15,11 @@ import dev.sebastiano.spectre.core.app.SnapshotRef
 import dev.sebastiano.spectre.core.app.WindowBinding
 import dev.sebastiano.spectre.recording.LinuxNativeScreenshotter
 import dev.sebastiano.spectre.recording.LinuxX11Recorder
-import dev.sebastiano.spectre.recording.RecordingHandle
 import dev.sebastiano.spectre.recording.RecordingOptions
 import dev.sebastiano.spectre.recording.RecordingResult
-import dev.sebastiano.spectre.recording.stopWithResult
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.imageio.ImageIO
 
@@ -82,9 +78,12 @@ internal class AppSessionAutomator(
     private val windowSelector: AppWindowSelector?,
 ) : DaemonSessionAutomator {
     private val closed = AtomicBoolean(false)
-    private var activeRecording: RecordingHandle? = null
-    private var activeRecordingOutput: Path? = null
-    private var activeRecordingDirectory: Path? = null
+    private val recording =
+        DaemonSessionRecording(
+            sessionId = sessionId,
+            targetPid = pinnedProcess.pid,
+            windowIdentities = { unsupported("windowIdentities") },
+        )
 
     fun accessibilitySnapshot(request: DaemonRequest.AccessibilityTree): DaemonResponse {
         if (closed.get()) return detachedError()
@@ -607,8 +606,24 @@ internal class AppSessionAutomator(
 
     override fun screenshot(windowIndex: Int?, surfaceId: String?, fullscreen: Boolean): ByteArray {
         if (fullscreen) unsupported("fullscreen screenshot")
+        if (surfaceId != null) {
+            throw AppSessionException(
+                AppSessionErrorCode.UnsupportedForBinding,
+                "app sessions have no Compose surfaces; select a window instead of a surface id",
+            )
+        }
         val xid = resolveNativeXid(windowIndex ?: 0)
-        val image = LinuxNativeScreenshotter().captureWindowByXid(xid)
+        val image =
+            try {
+                LinuxNativeScreenshotter().captureWindowByXid(xid)
+            } catch (exception: IllegalArgumentException) {
+                // Thrown before any capture, for example on Wayland, which has no XID capture.
+                throw AppSessionException(
+                    AppSessionErrorCode.UnsupportedForBinding,
+                    exception.message ?: "this window cannot be captured by its native id",
+                    exception,
+                )
+            }
         return encodePng(image)
     }
 
@@ -666,56 +681,28 @@ internal class AppSessionAutomator(
                 "fullscreen recording is not offered for app sessions",
             )
         }
-        if (activeRecording != null) throw IOException("a recording is already in progress")
         val xid = resolveNativeXid(windowIndex)
-        val (destination, directory) =
-            if (outputPath != null) {
-                Path.of(outputPath).toAbsolutePath().normalize() to null
-            } else {
-                val dir =
-                    Path.of(
-                            System.getProperty("user.dir"),
-                            ".spectre-app-recordings",
-                            "app-${pinnedProcess.pid}-${System.currentTimeMillis()}",
-                        )
-                        .toAbsolutePath()
-                Files.createDirectories(dir)
-                dir.resolve("recording.mp4") to dir
-            }
-        destination.parent?.let { Files.createDirectories(it) }
-        val handle = LinuxX11Recorder().startWindowByXid(xid, destination, RecordingOptions())
-        activeRecording = handle
-        activeRecordingOutput = destination
-        activeRecordingDirectory = directory
-        return destination.toString()
+        return recording.startWith(outputPath) { destination ->
+            LinuxX11Recorder().startWindowByXid(xid, destination, RecordingOptions())
+        }
     }
 
-    override fun stopRecording(liveSessionIds: Set<String>): RecordingResult = stopActiveRecording()
+    override fun stopRecording(liveSessionIds: Set<String>): RecordingResult =
+        recording.stop(liveSessionIds)
 
-    override fun recordingStatus(): RecordingStatus =
-        RecordingStatus(
-            active = activeRecording != null,
-            outputPath = activeRecordingOutput?.toString(),
-            captureDirectory = activeRecordingDirectory?.toString(),
-        )
+    override fun recordingStatus(): RecordingStatus = recording.status()
 
     override fun finalizeRecording(remainingLiveSessionIds: Set<String>): RecordingResult? =
-        if (activeRecording != null) stopActiveRecording() else null
-
-    private fun stopActiveRecording(): RecordingResult {
-        val handle = activeRecording ?: throw IOException("no recording is in progress")
-        activeRecording = null
-        activeRecordingOutput = null
-        activeRecordingDirectory = null
-        return handle.stopWithResult()
-    }
+        recording.finalizeIfActive(remainingLiveSessionIds)
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            val pending = activeRecording
-            activeRecording = null
-            pending?.stopWithResult()
-            backend.close()
+            try {
+                // The registry normally finalizes first; this covers a direct close.
+                recording.finalizeIfActive(liveSessionIds = emptySet())
+            } finally {
+                backend.close()
+            }
         }
     }
 }
