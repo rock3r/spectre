@@ -238,7 +238,7 @@ class CapabilityMatrixEvidenceTest {
     }
 
     @Test
-    fun `app sessions refuse every operation they do not offer, with a reason`() {
+    fun `app sessions offer only what a job on that OS runs`() {
         val states =
             CapabilityMatrix.cells
                 .filter { it.transport == AutomatorTransport.App }
@@ -246,10 +246,24 @@ class CapabilityMatrixEvidenceTest {
         for (op in listOf(AutomatorOperation.Click, AutomatorOperation.Capture)) {
             assertEquals(listOf(CellState.UnsupportedByDesign), states[op]?.map { it.state }, "$op")
         }
-        val macOs =
-            states.values.flatten().filter { it.platform == PlatformPrerequisite.MacOsDesktop }
-        assertTrue(macOs.isNotEmpty())
-        assertTrue(macOs.none { it.state == CellState.Supported }, "no CI job runs macOS cells")
+        // Each desktop has its own job, so evidence from one OS must not stand in for another.
+        val workflows =
+            mapOf(
+                PlatformPrerequisite.LinuxXvfb to "validation-linux.yml",
+                PlatformPrerequisite.WindowsDesktop to "windows.yml",
+                PlatformPrerequisite.MacOsDesktop to "macos-check.yml",
+            )
+        for ((platform, workflow) in workflows) {
+            val offered = states.values.flatten().filter { it.platform == platform }
+            assertTrue(offered.isNotEmpty(), "$platform")
+            for (cell in offered) {
+                assertEquals(CellState.Supported, cell.state, "$platform ${cell.operation}")
+                assertTrue(
+                    cell.evidence.all { it.workflowPath.orEmpty().endsWith("/$workflow") },
+                    "$platform ${cell.operation}",
+                )
+            }
+        }
     }
 
     private companion object {

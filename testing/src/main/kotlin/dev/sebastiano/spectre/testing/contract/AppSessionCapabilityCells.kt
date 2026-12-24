@@ -21,6 +21,15 @@ private val appSessionWindows =
         gradleTaskHint = "./gradlew :cli:test --tests \"*AppSessionContractCorpusTest*\"",
     )
 
+private val appSessionMacOs =
+    CapabilityEvidence(
+        id = "app-session-macos",
+        description = "App session on the live AccessKit fixture, macOS desktop",
+        sourcePath = APP_CORPUS,
+        workflowPath = ".github/workflows/macos-check.yml",
+        gradleTaskHint = "./gradlew :cli:test --tests \"*AppSessionContractCorpusTest*\"",
+    )
+
 /** What [AutomatorTransport.App] offers on each backend. The corpus test covers each of these. */
 private val offeredOperations =
     listOf(
@@ -53,8 +62,8 @@ private fun offeredCells(operation: AutomatorOperation): List<CapabilityCell> =
         appCell(
             operation,
             PlatformPrerequisite.MacOsDesktop,
-            CellState.NotYetCiExecuted,
-            "Hosted macOS runners cannot grant Accessibility or Screen Recording.",
+            CellState.Supported,
+            evidence = listOf(appSessionMacOs),
         ),
         if (operation == AutomatorOperation.Screenshot) {
             appCell(

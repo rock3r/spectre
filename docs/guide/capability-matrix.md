@@ -63,11 +63,12 @@ runs the shared corpus and the refusal tests on a real AccessKit app.
 
 | Operation | Linux X11 (Xvfb) | Windows desktop | macOS desktop | Linux Wayland |
 | --- | --- | --- | --- | --- |
-| Windows, tree, find by name or role | **Supported** | **Supported** | **Not yet CI-executed** | **Not yet CI-executed** |
-| Accessibility action (`act`) | **Supported** | **Supported** | **Not yet CI-executed** | **Not yet CI-executed** |
-| Window still | **Supported** | **Supported** | **Not yet CI-executed** | **Unsupported by design** |
+| Windows, tree, find by name or role | **Supported** | **Supported** | **Supported** | **Not yet CI-executed** |
+| Accessibility action (`act`) | **Supported** | **Supported** | **Supported** | **Not yet CI-executed** |
+| Window still | **Supported** | **Supported** | **Supported** | **Unsupported by design** |
 
-- Hosted macOS runners cannot grant Accessibility or Screen Recording, so no macOS cell can be Supported.
+- On hosted macOS, the helper inherits Accessibility and Screen Recording from the runner. CI therefore
+  does not cover the permissions of the signed helper itself; [release checks](../RELEASE-SMOKE.md) do.
 - Compose selectors, pointer and key input, waits and joined `capture` are **Unsupported by design** on
   every system. The matrix gives the reason for each.
 
@@ -84,7 +85,7 @@ Corpus runners today:
 | --- | --- | --- |
 | In-process | `InProcessContractCorpusTest` | `.github/workflows/ci.yml` (`./gradlew check`) |
 | HTTP | `HttpContractCorpusTest` | `.github/workflows/ci.yml` |
-| App session | `AppSessionContractCorpusTest` | `.github/workflows/validation-linux.yml` (Xvfb) and `.github/workflows/windows.yml`. Both fail if a test was skipped. |
+| App session | `AppSessionContractCorpusTest` | `.github/workflows/validation-linux.yml` (Xvfb), `.github/workflows/windows.yml` and `.github/workflows/macos-check.yml`. All fail if a test was skipped. |
 | Agent | `AgentContractCorpusTest` (+ `AgentAttachIntegrationTest`) | `.github/workflows/validation-linux.yml` (Xvfb, fail-closed JUnit XML), `.github/workflows/macos-check.yml`. Windows: transport/ACL tests on hosted CI; full UI attach e2e is **opt-in** on physical desktops (`-Pspectre.agent.attachE2e.allowWindows=true`) and pre-tag [release smoke](../RELEASE-SMOKE.md). |
 
 ## Intersection ops (current shared surface)
