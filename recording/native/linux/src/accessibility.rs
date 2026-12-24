@@ -392,6 +392,12 @@ fn group_by_owner(windows: Vec<(u32, Option<String>)>) -> Vec<AppWindowOwner> {
         .collect()
 }
 
+/// Apps keep hidden and minimised windows in their tree, so only listed states count.
+fn is_visible_window(states: &[String]) -> bool {
+    let has = |state: &str| states.iter().any(|s| s == state);
+    has("visible") && has("showing") && !has("iconified")
+}
+
 /// One app's share of the listing time, so that a hung app cannot use all of it.
 fn provider_deadline(now: Instant, overall: Instant) -> Instant {
     overall.min(now + Duration::from_millis(250))
@@ -435,9 +441,16 @@ fn accessible_window_owners(
             unanswered += 1;
             continue;
         };
+        let mut answered = true;
         for window in windows {
-            let title = read_node(&bus, &window, budget).ok().and_then(|node| node.name);
-            owners.push((pid, title));
+            match read_node(&bus, &window, budget) {
+                Ok(node) if is_visible_window(&node.states) => owners.push((pid, node.name)),
+                Ok(_) => {}
+                Err(_) => answered = false,
+            }
+        }
+        if !answered {
+            unanswered += 1;
         }
     }
     Ok((owners, unanswered))
@@ -4811,6 +4824,13 @@ mod tests {
         };
         assert_eq!(apps, vec![expected(4, &[]), expected(9, &["Second", "Third"])]);
         assert!(apps_request(r#"{"id":1,"op":"apps"}"#).is_some());
+        let visible = |states: &[&str]| {
+            is_visible_window(&states.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert!(visible(&["enabled", "showing", "visible"]));
+        assert!(!visible(&["showing", "visible", "iconified"]));
+        assert!(!visible(&["visible"]));
+        assert!(!visible(&[]));
         let now = Instant::now();
         let overall = now + Duration::from_secs(2);
         assert!(provider_deadline(now, overall) < overall);
