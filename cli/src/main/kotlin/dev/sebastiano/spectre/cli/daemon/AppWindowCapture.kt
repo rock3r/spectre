@@ -12,6 +12,7 @@ import dev.sebastiano.spectre.recording.windows.WindowsGraphicsCaptureRecorder
 import dev.sebastiano.spectre.recording.windows.WindowsWindowScreenshotter
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.file.Path
 import javax.imageio.ImageIO
 
@@ -30,6 +31,12 @@ internal class AppWindowCapture(private val pid: Long) {
                 throw AppSessionException(
                     AppSessionErrorCode.UnsupportedForBinding,
                     exception.message ?: "this window cannot be captured by its native id",
+                    exception,
+                )
+            } catch (exception: IllegalStateException) {
+                // The helper failed. The daemon reports an IOException as a failed operation.
+                throw IOException(
+                    exception.message ?: "the window could not be captured",
                     exception,
                 )
             }
