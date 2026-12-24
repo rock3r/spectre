@@ -1230,6 +1230,12 @@ try {
             if ($partial.schemaVersion -ne 2 -or @($partial.nodes).Count -ne 2) {
                 throw "node-budget stdout must be a schemaVersion 2 partial snapshot with two nodes"
             }
+
+            $python = Get-PythonForSmoke
+            if (-not $python) { throw "Python 3 not found (python/py/python3); required for app-session-smoke.py" }
+            Invoke-Native -FilePath $python -WorkingDirectory $repoRoot -TimeoutSeconds 300 -LogName "app-session-smoke" -Arguments @(
+                (Join-Path $repoRoot "scripts\app-session-smoke.py"), "--cli", $spectre, "--fixture", $fixture
+            )
         }
         catch {
             $actionError = $_

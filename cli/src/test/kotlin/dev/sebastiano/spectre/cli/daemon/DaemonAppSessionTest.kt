@@ -218,8 +218,8 @@ class DaemonAppSessionTest {
 
         val checks =
             listOf(
-                DaemonRequest.AllNodes(sessionId) to "allNodes",
-                DaemonRequest.FindByTestTag(sessionId, "tag") to "findByTestTag",
+                DaemonRequest.AllNodes(sessionId) to "a11y tree --session",
+                DaemonRequest.FindByTestTag(sessionId, "tag") to "test tag",
                 DaemonRequest.Click(sessionId, "w0/root") to "click",
                 DaemonRequest.WaitForNode(sessionId, tag = "never") to "waitForNode",
                 DaemonRequest.WaitForReloadSettled(sessionId) to "waitForReloadSettled",
@@ -448,7 +448,10 @@ internal class FakeAppSessionBackend(
             ActionOutcome(ActionSubmission.Complete, ActionEffect.NotChecked)
         },
     private val closeAction: () -> Unit = {},
+    private val appsAction: () -> AppWindowOwnerList = { error("apps was not expected") },
 ) : AppSessionBackend {
+    override fun apps(): AppWindowOwnerList = appsAction()
+
     var pinnedProcess: PinnedProcess? = null
         private set
 

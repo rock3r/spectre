@@ -38,6 +38,19 @@ object AccessibilityHelperFixture {
             "session-target-exited",
             "session-pin-error",
             "session-wayland" -> sessionLoop(args.first())
+            "launcher" -> {
+                val directory = Path.of(args[1])
+                Files.writeString(directory.resolve("request"), readln())
+                println("""{"ok":true,"pid":4242}""")
+                System.`in`.readAllBytes()
+                Files.writeString(directory.resolve("end"), "stopped")
+                println("""{"exited":null}""")
+            }
+            "launcher-refuses" -> {
+                readln()
+                println("""{"ok":false,"error":"could not start missing"}""")
+            }
+            "launcher-dies" -> readln()
             "ready" -> {
                 val directory = Path.of(args[1])
                 Files.writeString(

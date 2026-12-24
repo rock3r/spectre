@@ -91,6 +91,8 @@ public enum class AutomatorOperation {
     NodeScreenshot,
     /** Native OS accessibility tree exposed without JVM attach. */
     AccessibilityTree,
+    /** Accessibility action on a snapshot ref (`act`). Not OS pointer or key input. */
+    AccessibilityAction,
 }
 
 /**

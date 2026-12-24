@@ -19,6 +19,7 @@ on:
     paths:
       - "recording/**"
       - "recording-macos/**"
+      - "fixtures/accesskit/**"
       - ".github/workflows/macos.yml"
   push:
     branches:
@@ -26,6 +27,7 @@ on:
     paths:
       - "recording/**"
       - "recording-macos/**"
+      - "fixtures/accesskit/**"
       - ".github/workflows/macos.yml"
 
 permissions:
@@ -45,6 +47,18 @@ jobs:
 
       - name: Run ScreenCaptureKit helper unit tests
         run: swift test --package-path recording/native/macos
+
+      - name: Set up Rust (for the AccessKit fixture)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run accessibility actions on the live AccessKit fixture
+        # GitHub's macOS images allow Accessibility for the runner agent, and the helper inherits it.
+        run: |
+          cargo build --locked --manifest-path fixtures/accesskit/Cargo.toml
+          swift build --package-path recording/native/macos
+          python3 fixtures/accesskit/test_actions.py \
+            "$(swift build --package-path recording/native/macos --show-bin-path)/SpectreScreenCapture" \
+            fixtures/accesskit/target/debug/spectre-accesskit-fixture
 
   recording-macos:
     runs-on: macos-latest

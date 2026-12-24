@@ -271,7 +271,7 @@ private class RootCommand(
             AttachCommand(request, output),
             OpenCommand(request, output),
             DetachCommand(request, output),
-            LaunchCommand(output, errorOutput),
+            LaunchCommand(request, output, errorOutput),
             WindowsCommand(request, output),
             TreeCommand(request, output),
             AccessibilityCommand(request, output, errorOutput),
@@ -487,8 +487,8 @@ private class ScreenshotCommand(
         option(
                 "--window",
                 help =
-                    "Tracked window index. Currently unsupported on attach (fails closed; " +
-                        "occlusion/privacy risk) — use --fullscreen instead.",
+                    "Window index of an app session (default 0). Unsupported on an attached " +
+                        "session (fails closed; occlusion/privacy risk) — use --fullscreen there.",
             )
             .int()
     private val surfaceId: String? by
@@ -509,9 +509,10 @@ private class ScreenshotCommand(
     private val json: Boolean by option("--json").flag(default = false)
 
     override fun help(context: Context): String =
-        "Capture a PNG of the attached session. Window/surface targets (default) fail closed " +
-            "because attach cannot produce an occlusion-safe native window still (#359). " +
-            "Pass --fullscreen for an explicit full-desktop capture."
+        "Capture a PNG. An app session captures one window. On an attached session, " +
+            "window/surface targets (default) fail closed because attach cannot produce an " +
+            "occlusion-safe native window still (#359). Pass --fullscreen for an explicit " +
+            "full-desktop capture."
 
     override fun run() {
         if (fullscreen && (windowIndex != null || surfaceId != null)) {
@@ -2045,7 +2046,7 @@ internal val CLI_JSON: Json = Json { encodeDefaults = true }
 
 internal class CliOutputException(cause: IOException) : IOException(cause.message, cause)
 
-private class DaemonCommandException(response: DaemonResponse.Error) :
+internal class DaemonCommandException(response: DaemonResponse.Error) :
     IOException(response.message) {
     val code: DaemonErrorCode = response.code
 }

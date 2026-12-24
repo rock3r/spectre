@@ -291,9 +291,8 @@ successful individual images remain available for diagnostics.
     `spectre-recording` is on the runtime classpath; `screenshot(region)` remains an explicit
     screen-region capture. If a native backend is unavailable or cannot identify the selected
     window unambiguously, Spectre fails with an actionable error; it never substitutes a screen
-    framebuffer crop. Linux Xorg/Xvfb window capture reads visible screen pixels, so keep the
-    target visible and frontmost there. If another app overlaps the window, those overlapping
-    pixels can appear in the image.
+    framebuffer crop. A window that covers the target does not appear in the image. On
+    Linux Xorg/Xvfb the target must not be minimized.
     For top-level windows, `spectre-recording` also exposes `AutoScreenshotter`,
     which uses native/window-targeted backends on macOS and Windows, and the Linux
     helper on Xorg/Xvfb and Wayland.

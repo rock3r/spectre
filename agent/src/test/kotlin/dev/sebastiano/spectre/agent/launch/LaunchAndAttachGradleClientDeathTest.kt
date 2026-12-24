@@ -41,7 +41,8 @@ class LaunchAndAttachGradleClientDeathTest {
                         stageTimeouts =
                             LaunchStageTimeouts(
                                 processAliveMs = 500,
-                                jvmAttachableMs = 4_000,
+                                // The client must have exited by then, also on a busy runner.
+                                jvmAttachableMs = 12_000,
                                 agentBootstrapMs = 2_000,
                                 firstWindowMs = 2_000,
                             ),

@@ -134,6 +134,7 @@ done
 
 set_status true
 /usr/bin/python3 tests/accessibility_gtk.py "$helper"
+/usr/bin/python3 "$FIXTURE_CHECKOUT/fixtures/accesskit/test_actions.py" "$helper" "$fixture"
 set_status false
 [[ $(status) == *false* ]]
 echo accessibility-helper-xvfb: pass

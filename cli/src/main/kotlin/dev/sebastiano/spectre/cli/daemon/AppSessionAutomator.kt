@@ -77,8 +77,12 @@ internal class AppSessionAutomator(
             targetPid = pinnedProcess.pid,
             windowIdentities = { error("app sessions select windows by native id") },
         ),
+    /** Set when Spectre started the app, which then ends with this session. */
+    private val launchedApp: AutoCloseable? = null,
 ) : DaemonSessionAutomator {
     private val closed = AtomicBoolean(false)
+    private val windowOrder = AppWindowOrder()
+    private val windowChooser = AppWindowChooser(::nativeWindows)
     private val windowCapture = AppWindowCapture(pinnedProcess.pid)
 
     fun accessibilitySnapshot(request: DaemonRequest.AccessibilityTree): DaemonResponse {
@@ -119,7 +123,7 @@ internal class AppSessionAutomator(
                 val error = response.error
                 val filtered =
                     error.partialSnapshot?.let { partial ->
-                        when (val choice = chooseWindow(partial, request)) {
+                        when (val choice = windowChooser.choose(partial, request, windowSelector)) {
                             is WindowChoice.Selected -> filterSnapshot(partial, choice.window)
                             is WindowChoice.Failed -> null
                         }
@@ -129,23 +133,20 @@ internal class AppSessionAutomator(
         }
     }
 
-    private sealed interface WindowChoice {
-        data class Selected(val window: AccessibilityWindow) : WindowChoice
-
-        data class Failed(val message: String) : WindowChoice
-    }
-
     fun appWindows(): AppSessionWindowList {
         if (closed.get()) throw IOException("app session is detached")
-        return backend.windows(pinnedProcess)
+        return nativeWindows(allowAccessibilityEnable = false)
     }
+
+    private fun nativeWindows(allowAccessibilityEnable: Boolean): AppSessionWindowList =
+        windowOrder.apply(backend.windows(pinnedProcess, allowAccessibilityEnable))
 
     private fun selectWindow(
         snapshot: AccessibilitySnapshot,
         request: DaemonRequest.AccessibilityTree,
         snapshotId: Long,
     ): DaemonResponse =
-        when (val choice = chooseWindow(snapshot, request)) {
+        when (val choice = windowChooser.choose(snapshot, request, windowSelector)) {
             is WindowChoice.Failed -> windowFailure(choice.message)
             is WindowChoice.Selected -> {
                 val filtered = filterSnapshot(snapshot, choice.window)
@@ -222,7 +223,7 @@ internal class AppSessionAutomator(
     private fun staleRef(message: String): DaemonResponse.Error =
         DaemonResponse.Error(
             DaemonErrorCode.OperationFailed,
-            message,
+            "${AppSessionErrorCode.StaleRef.wireName}: $message",
             category = AppSessionErrorCode.StaleRef.wireName,
         )
 
@@ -331,6 +332,11 @@ internal class AppSessionAutomator(
                 )
             }
         val sessionWindowKey = (sessionWindow as? SessionWindowKey.Resolved)?.key
+        val indexed = resolveRequestedIndex(snapshot, request)
+        if (indexed is SessionWindowKey.Failed) {
+            return FindResult.Error(windowFailure(indexed.message))
+        }
+        val indexedKey = (indexed as SessionWindowKey.Resolved).key
         val matches =
             snapshot.nodes.mapNotNull { node ->
                 val window =
@@ -339,7 +345,12 @@ internal class AppSessionAutomator(
                     } ?: return@mapNotNull null
                 if (sessionWindowKey != null && window.key != sessionWindowKey)
                     return@mapNotNull null
-                val target = nodeSelectorTarget(node, window, snapshot.windows.indexOf(window))
+                val target =
+                    nodeSelectorTarget(
+                        node,
+                        window,
+                        request.window?.toIntOrNull()?.takeIf { window.key == indexedKey },
+                    )
                 if (!selector.matches(target)) return@mapNotNull null
                 node.copy(ref = refFor(snapshotId, window.key, node.key))
             }
@@ -373,16 +384,41 @@ internal class AppSessionAutomator(
         request: DaemonRequest.FindAppNode,
     ): SessionWindowKey {
         if (windowSelector == null) return SessionWindowKey.Resolved(null)
+        return resolveWindowKey(snapshot, request, windowIndex = 0)
+    }
+
+    /**
+     * The window that `find --window <index>` means, numbered like the window list. The snapshot
+     * lists windows in the accessibility provider's own order, so its positions do not count.
+     */
+    private fun resolveRequestedIndex(
+        snapshot: AccessibilitySnapshot,
+        request: DaemonRequest.FindAppNode,
+    ): SessionWindowKey {
+        val requested = request.window
+        val index = requested?.toIntOrNull() ?: return SessionWindowKey.Resolved(null)
+        val named = snapshot.windows.any { it.key == requested || it.title == requested }
+        val resolved = resolveWindowKey(snapshot, request, index, AppWindowSelector.Index(index))
+        return if (named && resolved is SessionWindowKey.Failed) SessionWindowKey.Resolved(null)
+        else resolved
+    }
+
+    private fun resolveWindowKey(
+        snapshot: AccessibilitySnapshot,
+        request: DaemonRequest.FindAppNode,
+        windowIndex: Int,
+        selector: AppWindowSelector? = windowSelector,
+    ): SessionWindowKey {
         val treeRequest =
             DaemonRequest.AccessibilityTree(
                 sessionId = request.sessionId,
-                windowIndex = 0,
+                windowIndex = windowIndex,
                 maximumDepth = request.maximumDepth,
                 maximumNodeCount = request.maximumNodeCount,
                 timeoutMs = request.timeoutMs,
                 allowAccessibilityEnable = request.allowAccessibilityEnable,
             )
-        return when (val choice = chooseWindow(snapshot, treeRequest)) {
+        return when (val choice = windowChooser.choose(snapshot, treeRequest, selector)) {
             is WindowChoice.Selected -> SessionWindowKey.Resolved(choice.window.key)
             is WindowChoice.Failed -> SessionWindowKey.Failed(choice.message)
         }
@@ -391,158 +427,18 @@ internal class AppSessionAutomator(
     private fun nodeSelectorTarget(
         node: AccessibilityNode,
         window: AccessibilityWindow,
-        windowIndex: Int,
+        windowIndex: Int?,
     ): AppNodeSelectorTarget =
         object : AppNodeSelectorTarget {
             override val key: String = node.key
             override val windowKey: String = window.key
             override val windowTitle: String? = window.title
-            override val windowIndex: Int = windowIndex
+            override val windowIndex: Int? = windowIndex
             override val id: String? = node.id
             override val role: String? = node.role
             override val platformRole: String? = node.platformRole
             override val name: String? = node.name
             override val states: List<String> = node.states
-        }
-
-    private fun chooseWindow(
-        snapshot: AccessibilitySnapshot,
-        request: DaemonRequest.AccessibilityTree,
-    ): WindowChoice {
-        val windows = snapshot.windows
-        if (windows.isEmpty()) {
-            return WindowChoice.Failed("accessibility snapshot has no windows")
-        }
-        val selector = windowSelector ?: AppWindowSelector.Index(request.windowIndex)
-        if (selector is AppWindowSelector.Title) {
-            return chooseByTitle(windows, selector.title)
-        }
-        return chooseNativeWindow(windows, selector, request)
-    }
-
-    private fun chooseProviderIndexFallback(
-        windows: List<AccessibilityWindow>,
-        selector: AppWindowSelector,
-    ): WindowChoice =
-        when (selector) {
-            is AppWindowSelector.Index -> {
-                val matches = listOfNotNull(windows.getOrNull(selector.index))
-                if (matches.size == 1) WindowChoice.Selected(matches.single())
-                else
-                    WindowChoice.Failed(
-                        "window selector ${describe(selector)} did not match any window; " +
-                            "candidates: ${candidates(windows)}"
-                    )
-            }
-            else ->
-                WindowChoice.Failed(
-                    "window selector ${describe(selector)} requires native window enumeration"
-                )
-        }
-
-    private fun chooseNativeWindow(
-        windows: List<AccessibilityWindow>,
-        selector: AppWindowSelector,
-        request: DaemonRequest.AccessibilityTree,
-    ): WindowChoice {
-        val native =
-            try {
-                backend.windows(pinnedProcess, request.allowAccessibilityEnable)
-            } catch (exception: AppSessionBackendException) {
-                if (exception.wireCode == "invalid-request" || exception.wireCode == "unknown") {
-                    return chooseProviderIndexFallback(windows, selector)
-                }
-                return WindowChoice.Failed(
-                    "could not resolve native window selector ${describe(selector)}: " +
-                        "${exception.wireCode}: ${exception.message}"
-                )
-            } catch (exception: IOException) {
-                return WindowChoice.Failed(
-                    "could not resolve native window selector ${describe(selector)}: " +
-                        (exception.message ?: "helper failed")
-                )
-            }
-        val nativeMatches =
-            when (selector) {
-                is AppWindowSelector.Index ->
-                    listOfNotNull(native.windows.getOrNull(selector.index))
-                is AppWindowSelector.NativeId ->
-                    native.windows.filter { it.nativeId == selector.id }
-                is AppWindowSelector.Title -> error("handled above")
-            }
-        if (nativeMatches.size != 1) {
-            val reason =
-                if (nativeMatches.isEmpty()) {
-                    "window selector ${describe(selector)} did not match any native window"
-                } else {
-                    "window selector ${describe(selector)} matched ${nativeMatches.size} native windows"
-                }
-            return WindowChoice.Failed("$reason; candidates: ${nativeCandidates(native.windows)}")
-        }
-        return correlateProviderWindow(windows, nativeMatches.single(), selector)
-    }
-
-    private fun correlateProviderWindow(
-        windows: List<AccessibilityWindow>,
-        chosen: AppWindowSummary,
-        selector: AppWindowSelector,
-    ): WindowChoice {
-        val providerKey = chosen.providerKey
-        val providerMatches =
-            if (providerKey != null) windows.filter { it.key == providerKey } else emptyList()
-        val matches =
-            if (providerMatches.size == 1) {
-                providerMatches
-            } else {
-                val titleCandidates =
-                    if (chosen.title == null) emptyList()
-                    else windows.filter { it.title == chosen.title }
-                if (titleCandidates.size == 1) {
-                    titleCandidates
-                } else {
-                    windows.filter { window ->
-                        val outer = chosen.outerFrame
-                        val content = chosen.contentFrame
-                        (outer != null && window.bounds.matches(outer)) ||
-                            (content != null && window.bounds.matches(content))
-                    }
-                }
-            }
-        if (matches.size != 1) {
-            val reason =
-                if (matches.isEmpty()) {
-                    "native window ${describe(selector)} could not be correlated with an " +
-                        "accessibility window"
-                } else {
-                    "native window ${describe(selector)} matched ${matches.size} accessibility " +
-                        "windows"
-                }
-            return WindowChoice.Failed("$reason; candidates: ${candidates(windows)}")
-        }
-        return WindowChoice.Selected(matches.single())
-    }
-
-    private fun chooseByTitle(windows: List<AccessibilityWindow>, title: String): WindowChoice {
-        val matches = windows.filter { it.title == title }
-        if (matches.size != 1) {
-            val reason =
-                if (matches.isEmpty()) {
-                    "window selector title \"$title\" did not match any window"
-                } else {
-                    "window selector title \"$title\" matched ${matches.size} windows"
-                }
-            return WindowChoice.Failed("$reason; candidates: ${candidates(windows)}")
-        }
-        return WindowChoice.Selected(matches.single())
-    }
-
-    private fun AccessibilityRect.matches(rect: AccessibilityRect): Boolean =
-        x == rect.x && y == rect.y && width == rect.width && height == rect.height
-
-    private fun nativeCandidates(windows: List<AppWindowSummary>): String =
-        windows.joinToString(prefix = "[", postfix = "]") { window ->
-            "${window.index} ${window.providerKey ?: window.nativeId ?: "(no id)"} " +
-                "${window.title ?: "(untitled)"}"
         }
 
     private fun filterSnapshot(
@@ -561,18 +457,6 @@ internal class AppSessionAutomator(
             AccessibilityError(AccessibilityErrorCode.TargetNotFound, message)
         )
 
-    private fun candidates(windows: List<AccessibilityWindow>): String =
-        windows.joinToString(prefix = "[", postfix = "]") { window ->
-            "${window.key} ${window.title ?: "(untitled)"}"
-        }
-
-    private fun describe(selector: AppWindowSelector): String =
-        when (selector) {
-            is AppWindowSelector.Index -> "index ${selector.index}"
-            is AppWindowSelector.Title -> "title \"${selector.title}\""
-            is AppWindowSelector.NativeId -> "id \"${selector.id}\""
-        }
-
     private fun detachedError(): DaemonResponse.Error =
         DaemonResponse.Error(
             code = DaemonErrorCode.OperationFailed,
@@ -587,10 +471,10 @@ internal class AppSessionAutomator(
             else -> DaemonErrorCode.OperationFailed
         }
 
-    private fun unsupported(operation: String): Nothing =
+    private fun unsupported(operation: String, instead: String? = null): Nothing =
         throw AppSessionException(
             AppSessionErrorCode.UnsupportedForSession,
-            "$operation is not offered for app sessions",
+            "$operation is not offered for app sessions" + instead?.let { "; $it" }.orEmpty(),
         )
 
     override fun windows(): List<WindowSummaryDto> = unsupported("windows")
@@ -602,12 +486,14 @@ internal class AppSessionAutomator(
 
     override fun endWindowChangeCapture(token: Long): Long = unsupported("endWindowChangeCapture")
 
-    override fun allNodes(): List<NodeSnapshotDto> = unsupported("allNodes")
+    override fun allNodes(): List<NodeSnapshotDto> =
+        unsupported("the Compose tree", "use `a11y tree --session` (MCP: accessibility_tree)")
 
-    override fun findByTestTag(tag: String): List<NodeSnapshotDto> = unsupported("findByTestTag")
+    override fun findByTestTag(tag: String): List<NodeSnapshotDto> =
+        unsupported("find by test tag", "find by id, role, name or state")
 
     override fun findByText(text: String, exact: Boolean): List<NodeSnapshotDto> =
-        unsupported("findByText")
+        unsupported("find by text", "find by name")
 
     override fun findByContentDescription(description: String): List<NodeSnapshotDto> =
         unsupported("findByContentDescription")
@@ -631,7 +517,8 @@ internal class AppSessionAutomator(
     override fun waitForVisualIdle(timeoutMs: Long, stableFrames: Int, pollIntervalMs: Long): Unit =
         unsupported("waitForVisualIdle")
 
-    override fun click(nodeKey: String): Unit = unsupported("click")
+    override fun click(nodeKey: String): Unit =
+        unsupported("click", "use `act` with a ref from `find`")
 
     override fun doubleClick(nodeKey: String): Unit = unsupported("doubleClick")
 
@@ -652,7 +539,7 @@ internal class AppSessionAutomator(
 
     override fun pressKey(keyCode: Int, modifiers: Int): Unit = unsupported("pressKey")
 
-    override fun typeText(text: String): Unit = unsupported("typeText")
+    override fun typeText(text: String): Unit = unsupported("typing", "use `act` with set-value")
 
     override fun focusWindow(nodeKey: String): Unit = unsupported("focusWindow")
 
@@ -670,7 +557,7 @@ internal class AppSessionAutomator(
     private fun resolveNativeId(windowIndex: Int): Long {
         val windows =
             try {
-                backend.windows(pinnedProcess).windows
+                nativeWindows(allowAccessibilityEnable = false).windows
             } catch (exception: IOException) {
                 throw AppSessionException(
                     AppSessionErrorCode.UnsupportedForBinding,
@@ -678,28 +565,7 @@ internal class AppSessionAutomator(
                     exception,
                 )
             }
-        val chosen =
-            when (val selector = windowSelector) {
-                null -> windows.getOrNull(windowIndex)
-                is AppWindowSelector.Index -> windows.getOrNull(selector.index)
-                is AppWindowSelector.Title -> windows.singleOrNull { it.title == selector.title }
-                is AppWindowSelector.NativeId -> windows.singleOrNull { it.nativeId == selector.id }
-            }
-                ?: throw AppSessionException(
-                    AppSessionErrorCode.UnsupportedForBinding,
-                    "the selected window has no native-window binding",
-                )
-        if ("native-window" !in chosen.bindings) {
-            throw AppSessionException(
-                AppSessionErrorCode.UnsupportedForBinding,
-                "the selected window has no native-window binding",
-            )
-        }
-        return chosen.nativeId?.toLongOrNull()?.takeIf { it != 0L }
-            ?: throw AppSessionException(
-                AppSessionErrorCode.UnsupportedForBinding,
-                "the native window binding has no usable id",
-            )
+        return nativeWindowId(windows, windowSelector, windowIndex)
     }
 
     /**
@@ -710,8 +576,8 @@ internal class AppSessionAutomator(
         throw AppSessionException(
             AppSessionErrorCode.UnsupportedForBinding,
             "capture needs a window still and an accessibility tree that are proven to come from " +
-                "the same window, and no platform can prove that yet. Use screenshot and tree " +
-                "as separate commands.",
+                "the same window, and no platform can prove that yet. Use `screenshot` and " +
+                "`a11y tree --session` as separate commands.",
         )
 
     override fun startRecording(
@@ -750,6 +616,34 @@ internal class AppSessionAutomator(
             recording.finalizeIfActive(liveSessionIds = emptySet())
         } finally {
             cancelHelper()
+            // Last, so a recording is finished while the app still runs.
+            launchedApp?.close()
         }
     }
+}
+
+/** The native id of the selected window, or a refusal if the window has no native binding. */
+private fun nativeWindowId(
+    windows: List<AppWindowSummary>,
+    selector: AppWindowSelector?,
+    windowIndex: Int,
+): Long {
+    val chosen =
+        when (selector) {
+            null -> windows.getOrNull(windowIndex)
+            is AppWindowSelector.Index -> windows.getOrNull(selector.index)
+            is AppWindowSelector.Title -> windows.singleOrNull { it.title == selector.title }
+            is AppWindowSelector.NativeId -> windows.singleOrNull { it.nativeId == selector.id }
+        }
+    if (chosen == null || "native-window" !in chosen.bindings) {
+        throw AppSessionException(
+            AppSessionErrorCode.UnsupportedForBinding,
+            "the selected window has no native-window binding",
+        )
+    }
+    return chosen.nativeId?.toLongOrNull()?.takeIf { it != 0L }
+        ?: throw AppSessionException(
+            AppSessionErrorCode.UnsupportedForBinding,
+            "the native window binding has no usable id",
+        )
 }

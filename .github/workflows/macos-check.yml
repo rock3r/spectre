@@ -16,8 +16,8 @@ name: macOS check
 #   - `:recording:check` runs here too as a side effect of `:check`, so this overlaps with
 #     `macos.yml`'s focused job. That's OK — the focused job is faster + has its own Swift
 #     helper-build step, so it stays the primary signal for recording-only changes.
-#   - End-to-end SCK recording isn't exercised here either (CI runners don't have Screen
-#     Recording TCC); the helper contract test stays unchanged.
+#   - `AppWindowCaptureLiveTest` takes real stills and a recording here: GitHub's macOS images allow
+#     Screen Recording for the runner agent, and the helper inherits that.
 
 on:
   pull_request:
@@ -92,6 +92,49 @@ jobs:
 
       - name: Run checks
         run: ./gradlew check
+
+      - name: Capture covered and same-titled windows by CGWindowID
+        # GitHub's macOS images allow Screen Recording for the runner agent, and the helper inherits
+        # that. AppWindowCaptureLiveTest skips without its property, so the check below requires that
+        # nothing was skipped except the Linux-only case.
+        if: always()
+        run: |
+          command -v ffmpeg >/dev/null || brew install --quiet ffmpeg
+          ./gradlew :cli:test --tests "*AppWindowCaptureLiveTest*" --rerun \
+            -Dspectre.app.capture.live=true
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = "cli/build/test-results/test/TEST-dev.sebastiano.spectre.cli.daemon.AppWindowCaptureLiveTest.xml"
+          suite = ET.parse(path).getroot()
+          skipped = [case.get("name") for case in suite.iter("testcase") if case.find("skipped") is not None]
+          print("tests", suite.get("tests"), "failures", suite.get("failures"), "skipped", skipped)
+          expected = ["a covered window of an app that cannot draw is never captured black()"]
+          bad = int(suite.get("failures")) + int(suite.get("errors"))
+          raise SystemExit(0 if int(suite.get("tests")) == 4 and not bad and skipped == expected else 1)
+          PY
+
+      - name: Set up Rust (for the AccessKit fixture)
+        if: always()
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run app sessions on the AccessKit fixture
+        # GitHub's macOS images allow Accessibility and Screen Recording for the runner agent, and
+        # the helper inherits both. The test skips without the fixture property, so the check below
+        # requires that nothing was skipped.
+        if: always()
+        run: |
+          cargo build --locked --manifest-path fixtures/accesskit/Cargo.toml
+          ./gradlew :cli:test --tests "*AppSessionContractCorpusTest*" --rerun \
+            -Dspectre.accesskit.fixture="$PWD/fixtures/accesskit/target/debug/spectre-accesskit-fixture"
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = "cli/build/test-results/test/TEST-dev.sebastiano.spectre.cli.daemon.AppSessionContractCorpusTest.xml"
+          suite = ET.parse(path).getroot()
+          counts = {key: int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped")}
+          print("tests={tests} failures={failures} errors={errors} skipped={skipped}".format(**counts))
+          bad = counts["failures"] + counts["errors"] + counts["skipped"]
+          raise SystemExit(0 if counts["tests"] and not bad else 1)
+          PY
 
       - name: Re-run agent attach + contract corpus (bypass test cache)
         # `--rerun-tasks` is load-bearing (same as validation-linux.yml): with

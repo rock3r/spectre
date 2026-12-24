@@ -22,7 +22,7 @@ more than one window, capture fails as ambiguous. Spectre never changes the appl
 |---|---|---|
 | macOS | ScreenCaptureKit still-image mode (`ScreenCaptureKitScreenshotter`) | `spectre-recording-macos` |
 | Windows | Windows Graphics Capture (`WindowsWindowScreenshotter` / `spectre-window-capture.exe`) | `spectre-recording-windows` |
-| Linux X11/XWayland | Linux GStreamer helper (`ximagesrc`; target must be visible/frontmost) | `spectre-recording-linux` + GStreamer (`gst-launch-1.0`) |
+| Linux X11/XWayland | Linux GStreamer helper (`ximagesrc`; captures only the target, which must not be minimized) | `spectre-recording-linux` + GStreamer (`gst-launch-1.0`) |
 | Linux Wayland | GNOME Mutter window stream via `spectre-wayland-helper` | `spectre-recording-linux` (GNOME only; requires a live helper session or portal-issued restore token) |
 
 ### Untitled `JWindow` popups and multi-window stills

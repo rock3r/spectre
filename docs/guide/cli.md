@@ -277,6 +277,35 @@ Stdout/stderr from the launched process are captured to files; their paths are p
 success. Stage failures print a taxonomy error such as `[PROCESS_ALIVE]` with exit code and
 stderr excerpt. See [Troubleshooting](troubleshooting.md#launch-and-attach-harness).
 
+#### End-to-end: launch any app
+
+`spectre launch --app` starts an app that does not need a JVM and opens an app session on it.
+The command returns when a window is visible, so later commands can use the session ID.
+
+```shell
+SESSION=$(spectre launch --app --json -- ./my-app | jq -r .sessionId)
+spectre windows "$SESSION"
+spectre detach "$SESSION"   # also stops the app
+```
+
+- The session belongs to the process that owns the window. That can be a descendant of the
+  command, so the output has both `pid` and `launchedPid`.
+- `provider` (`tree=` in text output) gives the state of the accessibility tree: `settled`,
+  `pending`, `absent`, `denied` or `timeout`. `settled` means that two reads at least 250 ms apart
+  found the same number of nodes. The app can still change after that.
+- `--require-tree` makes the launch fail unless the tree is `settled`. Wayland needs this option,
+  because the tree is the only way to see windows there.
+- `--rune-ready` also waits until a [Rune](https://anoma.ly/rune/) app reports that its first
+  window is ready.
+- `--timeout-ms` limits the wait. The default is 30000.
+
+The app gets your current environment and directory. Spectre stops it, and every process it started
+in the same process group (Linux, macOS) or Job (Windows), when you detach, when the launch fails and
+when the daemon ends. Processes that move to another group are not stopped. On macOS, the app keeps
+running if its launcher process is killed with `SIGKILL`.
+
+[App sessions](app-sessions.md) describes what you can do with the session.
+
 ### Quick recipe (attach session)
 
 Scripts and agents should request `--json` where available.
@@ -328,8 +357,11 @@ Run `spectre <command> --help` for the installed option list.
 | `guide [topic]` | Print the bundled guide, or search it | `--search`/`-s <words>`, `-n`, `--json` |
 | `ps` | List attachable JVM processes | `--json` |
 | `attach <pid>` | Attach daemon to target JVM; print session | `--json` → `id`, `sessionId`, `pid` |
+| `ps --apps` | List every process with visible windows | `--json` |
+| `open --pid <pid>` | Open an app session, without attaching | `--window`, `--json` → `id`, `sessionId`, `pid` |
 | `detach <session-id>` | End session; leftover capture report | `--json` includes `capturePaths`, `pruneCommand` |
 | `launch -- <cmd…>` | Start process, readiness, attach, teardown | `-C`, `--app-name`, `--once` (see above) |
+| `launch --app -- <cmd…>` | Start any app and open an app session on it | `-C`, `--require-tree`, `--rune-ready`, `--timeout-ms` 30000, `--json` |
 | `daemon status` | List live daemon sessions | `--json` → `sessions[]` with `id`, `sessionId`, `pid` |
 | `daemon kill` | Stop daemon; discard all sessions | `--json` |
 | `mcp` | Stdio MCP server over the shared daemon | No extra args; must not wrap stdout |
@@ -343,9 +375,12 @@ Run `spectre <command> --help` for the installed option list.
 
 | Command | Purpose | Important args / defaults |
 | --- | --- | --- |
-| `windows <session-id>` | Top-level windows and popup roots | Indices used by `--window` on capture/record/focus-window |
+| `windows <session-id>` | Top-level windows and popup roots | Indices used by `--window` on capture/record/focus-window. In an app session, an index keeps its window until a window closes; use `id:<native id>` with `open --window` if windows come and go |
 | `tree <session-id>` | Current semantics nodes | Keys are ephemeral |
 | `find <session-id> <test-tag>` | Exact Compose test-tag match | Single snapshot; does not wait |
+| `find <app-session-id>` | Accessibility nodes of an app session | `--id`, `--role`, `--name`, `--state`, `--window`; returns a `ref` per node |
+| `a11y tree --session <app-session-id>` | Whole accessibility tree of an app session | `--window-index`, `--timeout-ms` default **750** |
+| `act <app-session-id> <ref> <action> [value]` | Accessibility action on a node | See [App sessions](app-sessions.md#actions) |
 | `find-text <session-id> <text>` | Find by visible/editable text | Exact match by default; `--substring` for contains |
 | `wait-for-node <session-id>` | Poll until tag and/or text match | `--tag`, `--text` (at least one), `--timeout-ms` default **5000** |
 | `wait-until-gone <session-id>` | Poll until **nothing** matches tag and/or text | `--tag`, `--text` (at least one), `--timeout-ms` default **5000** |
@@ -481,7 +516,7 @@ The three capture commands return different outputs:
 
 | Surface | CLI | Output | Targeting notes |
 | --- | --- | --- | --- |
-| **Fullscreen screenshot** | `screenshot … --fullscreen` | Single PNG of the **full virtual desktop** | Attach/CLI supports whole-desktop mode only. Default / `--window` / `--surface` **fail closed** (occlusion/privacy risk). MCP returns inline PNG bytes; no path is returned. |
+| **Fullscreen screenshot** | `screenshot … --fullscreen` | Single PNG of the **full virtual desktop** | An attached session supports whole-desktop mode only; an [app session](app-sessions.md) supports only `--window`. On an attached session, default / `--window` / `--surface` **fail closed** (occlusion/privacy risk). MCP returns inline PNG bytes; no path is returned. |
 | **Atomic capture** | `capture` | Window PNG + full semantics tree on **daemon disk** (`capture.json` + `screenshot.png`) | `--window` defaults to **0**. The daemon takes a native still of the window. It finds a `Frame` or `Dialog` by its title, so such a window needs a unique, non-blank title, and an untitled `JWindow` popup by its position and size. It never falls back to a desktop crop. Stdout/MCP returns only a summary (paths + counts). See [Atomic capture](capture.md#attached-applications). |
 | **Recording** | `record start` / `stop` / `status` | MP4 path on **daemon filesystem** | The default is tracked **window index 0**. `--fullscreen` captures the **primary display only**; multi-monitor recording is unsupported. Returns **paths**, never video bytes. |
 

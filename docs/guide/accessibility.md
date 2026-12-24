@@ -29,8 +29,8 @@ the shape from `schemaVersion` alone.
 ## What is read
 
 The snapshot normalises native roles, names, values, states, and bounds while retaining the
-platform role and platform identifier. It is a read-only tree: finding
-or clicking accessibility nodes by selector is not part of this release.
+platform role and platform identifier. The snapshot itself is
+read-only; an [app session](app-sessions.md) can find nodes and act on them.
 
 Node `key` values prefer a path made from platform identifiers. Identifiers are not necessarily
 unique, so Spectre disambiguates repeated siblings and falls back to an index path where no
@@ -87,8 +87,9 @@ change and whether restoration succeeded.
 Release validation uses exact, real-reader results rather than a synthetic JSON substitute. Use
 the released AccessKit fixture under `fixtures/accesskit/` from the **same checkout** as the
 packaged CLI; do not substitute a fixture pinned to an older revision. Standalone packaged-CLI
-proofs measured 20 nodes by PID and 20–21 nodes by title on macOS, 21 nodes/two windows by PID and
-20 nodes/one window by title on Windows, and 14 nodes by both PID and title on Linux. A two-node
+proofs measured 26 nodes/two windows by PID and 25 nodes/one window by title on Windows, and 19 nodes
+by both PID and title on Linux. On macOS they measured 20 nodes by PID and 20–21 nodes by title
+before the fixture gained five controls; it has not been measured there since. A two-node
 budget on every platform must fail with the typed `limit-reached` result and a two-node partial
 snapshot. These checks use the fixture's
 official platform roles: AX `AXWindow`/`AXButton`/`AXCheckBox`/`AXTextField`, UIA
@@ -120,15 +121,6 @@ Native macOS, Windows, and Linux readers are tracked as **Not yet CI-executed** 
 pre-tag checks, but they are not CI evidence. Keep that state until an independent workflow has
 actually executed each native cell.
 
-## App-session selectors and references
+## Acting on the tree
 
-App-session `find` uses `--id` (the platform id, not a Compose testTag), `--role`, `--name`,
-`--state`, and `--window`. Every match is returned; repeated platform ids are expected (Rune
-reuses ids such as `opener`). `tree` and `find` include a snapshot-local display `key` and an
-opaque `ref`; `act` takes a `ref`, never a bare key, so two clients that read the same key in
-different snapshots act on their own live element. A `ref` expires on eviction, detach or helper
-restart (`stale-ref`), and a defunct element fails with `stale-node`.
-
-A provider can reuse an identity for a new element (Rune derives ids from element paths), and
-Spectre reports that limit rather than claiming to detect it. Cross-snapshot stale detection is
-follow-up work (#675).
+This page covers reading a tree. To find nodes and act on them, open an [app session](app-sessions.md).
