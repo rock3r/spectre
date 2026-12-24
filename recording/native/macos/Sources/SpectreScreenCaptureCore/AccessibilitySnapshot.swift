@@ -136,6 +136,8 @@ struct LoadedAccessibilityNode {
     let enabled: Bool?; let focusable: Bool?; let focused: Bool?; let selected: Bool?
     let bounds: AccessibilityBounds
     let children: [LoadedAccessibilityNode]; let truncated: TraversalTruncation?
+    /// The platform element behind this node, kept so `act` uses exactly what was read.
+    var live: AnyObject? = nil
 }
 protocol AccessibilityTree {
     var windows: [AccessibilityWindowSnapshot] { get }
@@ -177,14 +179,16 @@ struct SyntheticAccessibilityTree: AccessibilityTree {
 
 enum AccessibilitySnapshotBuilder {
     static func capture(tree: AccessibilityTree, maximumDepth: Int, maximumNodeCount: Int,
-                        deadline: Date, now: () -> Date = Date.init) throws -> AccessibilitySnapshot {
+                        deadline: Date, now: () -> Date = Date.init,
+                        retain: (String, AnyObject) -> Void = { _, _ in }) throws
+        -> AccessibilitySnapshot {
         var snapshot = AccessibilitySnapshot(capturedAt: timestamp(), windows: tree.windows,
                                              nodes: [], notes: [])
         for (windowIndex, root) in tree.roots.enumerated() {
             try append(root, windowIndex: windowIndex, segment: Self.segment(root.id, fallback: 0),
                 parentKey: nil, depth: 0, windowBounds: tree.windows[windowIndex].bounds,
                 maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount,
-                deadline: deadline, now: now, snapshot: &snapshot)
+                deadline: deadline, now: now, retain: retain, snapshot: &snapshot)
         }
         if tree.trailingTruncation == .nodeCount {
             throw AccessibilityCaptureError.limitReached(snapshot,
@@ -195,7 +199,7 @@ enum AccessibilitySnapshotBuilder {
     private static func append(_ node: LoadedAccessibilityNode, windowIndex: Int, segment: String,
         parentKey: String?, depth: Int, windowBounds: AccessibilityBounds, maximumDepth: Int,
         maximumNodeCount: Int, deadline: Date, now: () -> Date,
-        snapshot: inout AccessibilitySnapshot) throws {
+        retain: (String, AnyObject) -> Void, snapshot: inout AccessibilitySnapshot) throws {
         if now() >= deadline { throw AccessibilityCaptureError.timeout(snapshot) }
         if snapshot.nodes.count >= maximumNodeCount {
             throw AccessibilityCaptureError.limitReached(snapshot,
@@ -203,6 +207,7 @@ enum AccessibilitySnapshotBuilder {
         }
         let key = parentKey.map { "\($0)/\(segment)" } ?? "w\(windowIndex)/\(segment)"
         snapshot.nodes.append(map(node, key: key, parentKey: parentKey, windowBounds: windowBounds))
+        if let live = node.live { retain(key, live) }
         if depth == maximumDepth, !node.children.isEmpty {
             throw AccessibilityCaptureError.limitReached(snapshot, "maximumDepth \(maximumDepth) reached")
         }
@@ -212,7 +217,7 @@ enum AccessibilitySnapshotBuilder {
             try append(child, windowIndex: windowIndex, segment: Self.segment(unique, fallback: index),
                 parentKey: key, depth: depth + 1, windowBounds: windowBounds,
                 maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount,
-                deadline: deadline, now: now, snapshot: &snapshot)
+                deadline: deadline, now: now, retain: retain, snapshot: &snapshot)
         }
         if let truncated = node.truncated {
             let message = truncated == .depth ? "maximumDepth \(maximumDepth) reached" :
@@ -379,7 +384,7 @@ enum AccessibilityNativeTraversal {
             title: raw.title, description: raw.description, label: raw.label, value: raw.value,
             enabled: raw.enabled, focusable: raw.focusable, focused: raw.focused,
             selected: raw.selected, bounds: raw.bounds, children: children,
-            truncated: truncation)
+            truncated: truncation, live: element as AnyObject)
         return .init(node: node, firstTruncation: firstTruncation)
     }
 }
@@ -654,14 +659,32 @@ private final class AccessibilitySessionState {
     var pinned: AccessibilityProcessPin?
     var windows: MacAppWindowCatalog?
     var nextSnapshotId: Int64 = Int64(Date().timeIntervalSince1970 * 1_000_000)
-    var retainedSnapshotIds: [Int64] = []
+    var retained = AccessibilityElementRetention()
 
-    func allocateSnapshotId() -> Int64 {
+    func retainSnapshot(_ elements: [String: AnyObject]) -> Int64 {
         let value = nextSnapshotId
         nextSnapshotId += 1
-        retainedSnapshotIds.append(value)
-        while retainedSnapshotIds.count > 4 { retainedSnapshotIds.removeFirst() }
+        retained.store(elements, for: value)
         return value
+    }
+}
+
+/// Live elements of the most recent snapshots, by snapshot id and node key.
+struct AccessibilityElementRetention {
+    enum Lookup { case found(AnyObject), staleRef, staleNode }
+    static let limit = 4
+    private var snapshots: [(id: Int64, elements: [String: AnyObject])] = []
+
+    mutating func store(_ elements: [String: AnyObject], for id: Int64) {
+        snapshots.append((id, elements))
+        if snapshots.count > Self.limit { snapshots.removeFirst(snapshots.count - Self.limit) }
+    }
+
+    mutating func clear() { snapshots.removeAll() }
+
+    func lookup(snapshotId: Int64, nodeKey: String) -> Lookup {
+        guard let snapshot = snapshots.first(where: { $0.id == snapshotId }) else { return .staleRef }
+        return snapshot.elements[nodeKey].map { .found($0) } ?? .staleNode
     }
 }
 
@@ -701,6 +724,7 @@ public enum AccessibilitySessionCommand {
         case "snapshot":
             return snapshot(id: id, object: object, state: state, trusted: trusted)
         case "windows": return windows(id: id, state: state)
+        case "act": return act(id: id, object: object, state: state, trusted: trusted)
         default:
             return sessionError(id: id, code: "invalid-request", message: "unknown op \(op)")
         }
@@ -717,6 +741,7 @@ public enum AccessibilitySessionCommand {
             let next = try AccessibilityProcessPin(pid: pid_t(raw))
             state.pinned?.close()
             state.pinned = next
+            state.retained.clear()
             state.windows = MacAppWindowCatalog(pid: pid_t(raw))
             return ["id": id, "ok": true,
                     "pin": ["pid": raw, "startIdentity": next.startIdentity]]
@@ -738,10 +763,7 @@ public enum AccessibilitySessionCommand {
             return sessionError(id: id, code: "target-exited",
                                 message: "pinned process \(pin.pid) exited or its pid was reused")
         }
-        guard trusted() else {
-            return sessionError(id: id, code: "permission-missing",
-                message: "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) (\(accessibilityDeepLink)), enable the signed helper, then retry. Spectre did not request permission.")
-        }
+        guard trusted() else { return permissionMissing(id: id) }
         guard let maximumDepth = (object["maximumDepth"] as? NSNumber)?.intValue, maximumDepth > 0,
               let maximumNodeCount = (object["maximumNodeCount"] as? NSNumber)?.intValue,
               maximumNodeCount > 0,
@@ -753,13 +775,15 @@ public enum AccessibilitySessionCommand {
         do {
             let tree = try AXAccessibilityTree(target: .processID(pin.pid),
                 maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: deadline)
+            var elements: [String: AnyObject] = [:]
             let snapshot = try AccessibilitySnapshotBuilder.capture(tree: tree,
-                maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: deadline)
+                maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: deadline,
+                retain: { elements[$0] = $1 })
             guard let encoded = try? JSONEncoder().encode(snapshot),
                   let snapshotObject = try? JSONSerialization.jsonObject(with: encoded) else {
                 return sessionError(id: id, code: "unknown", message: "snapshot could not be encoded")
             }
-            return ["id": id, "ok": true, "snapshotId": state.allocateSnapshotId(),
+            return ["id": id, "ok": true, "snapshotId": state.retainSnapshot(elements),
                     "snapshot": snapshotObject]
         } catch let error as AccessibilityCaptureError {
             switch error {
@@ -779,6 +803,65 @@ public enum AccessibilitySessionCommand {
             return sessionError(id: id, code: "unknown",
                                 message: "accessibility snapshot failed: \(error)")
         }
+    }
+
+    private static func act(id: Int64, object: [String: Any], state: AccessibilitySessionState,
+                            trusted: () -> Bool) -> [String: Any] {
+        guard let snapshotId = (object["snapshotId"] as? NSNumber)?.int64Value,
+              let nodeKey = object["nodeKey"] as? String,
+              let action = object["action"] as? String,
+              let timeoutMs = (object["timeoutMs"] as? NSNumber)?.intValue, timeoutMs > 0 else {
+            return sessionError(id: id, code: "invalid-request",
+                message: "act needs snapshotId, nodeKey, action and a positive timeoutMs")
+        }
+        guard let pin = state.pinned, pin.isAlive() else {
+            return sessionError(id: id, code: "target-exited",
+                                message: "the pinned process exited, or none was pinned")
+        }
+        guard trusted() else { return permissionMissing(id: id) }
+        let live: AnyObject
+        switch state.retained.lookup(snapshotId: snapshotId, nodeKey: nodeKey) {
+        case let .found(element): live = element
+        case .staleRef:
+            return sessionError(id: id, code: "stale-ref",
+                message: "the snapshot was evicted, detached or replaced by a helper restart")
+        case .staleNode:
+            return sessionError(id: id, code: "stale-node",
+                                message: "the snapshot has no node \(nodeKey)")
+        }
+        guard CFGetTypeID(live) == AXUIElementGetTypeID() else {
+            return sessionError(id: id, code: "unknown", message: "the retained node is not live")
+        }
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
+        let element = AXActionElement(element: live as! AXUIElement, deadline: deadline)
+        // Apps apply changes on their own run loop, so give the new state a moment to appear.
+        let settleUntil = min(deadline, Date().addingTimeInterval(0.5))
+        do {
+            let outcome = try AccessibilityActionRunner.run(
+                action, value: object["value"] as? String, on: element,
+                settle: {
+                    guard settleUntil.timeIntervalSinceNow > 0.02 else { return false }
+                    Thread.sleep(forTimeInterval: 0.02)
+                    return true
+                })
+            return ["id": id, "ok": true,
+                    "outcome": ["submission": outcome.submission.rawValue,
+                                "effect": outcome.effect.rawValue, "sideEffects": [Any]()]]
+        } catch let AccessibilityActionError.invalidRequest(message) {
+            return sessionError(id: id, code: "invalid-request", message: message)
+        } catch AccessibilityActionError.staleNode {
+            return sessionError(id: id, code: "stale-node",
+                                message: "the retained element no longer exists")
+        } catch let AccessibilityActionError.failed(message) {
+            return sessionError(id: id, code: "unknown", message: message)
+        } catch {
+            return sessionError(id: id, code: "unknown", message: "action failed: \(error)")
+        }
+    }
+
+    private static func permissionMissing(id: Int64) -> [String: Any] {
+        sessionError(id: id, code: "permission-missing",
+            message: "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) (\(accessibilityDeepLink)), enable the signed helper, then retry. Spectre did not request permission.")
     }
 
     private static func windows(id: Int64, state: AccessibilitySessionState) -> [String: Any] {
