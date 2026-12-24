@@ -5,7 +5,9 @@ using System.Text.Json.Serialization;
 internal readonly record struct AccessibilityRectangle(int X, int Y, int Width, int Height);
 internal sealed record AccessibilityElementData(string? Id, string? PlatformRole, string? Role, string? Name,
     string? Value, bool IsEnabled, bool HasKeyboardFocus, bool IsKeyboardFocusable, bool IsChecked,
-    bool IsExpanded, bool IsSelected, AccessibilityRectangle Bounds, IReadOnlyList<AccessibilityElementData> Children);
+    bool IsExpanded, bool IsSelected, AccessibilityRectangle Bounds, IReadOnlyList<AccessibilityElementData> Children,
+    // The platform element behind this node, kept so act uses exactly what was read.
+    object? Live = null);
 internal sealed record AccessibilityWindowData(string Id, string? Title, AccessibilityRectangle Bounds, AccessibilityElementData Root);
 internal sealed record AccessibilityTarget(string Type, long? ProcessId, nint? WindowHandle, string? WindowTitle);
 internal sealed record AccessibilityReadLimits(int MaximumDepth, int MaximumNodeCount, long TimeoutMs, Func<long> ElapsedMilliseconds);
@@ -33,24 +35,25 @@ internal static class AccessibilitySnapshotProtocol
         catch (AccessibilityLimitException e) { return Fail(e.Code, e.Message, Snapshot(e.Partial)); }
         catch (AccessibilityTargetException e) { return Fail(e.Code, e.Message, null); }
     }
-    internal static object Snapshot(IReadOnlyList<AccessibilityWindowData> windows)
+    internal static object Snapshot(IReadOnlyList<AccessibilityWindowData> windows, Action<string, object>? retain = null)
     {
         var windowJson = new List<object>(); var nodes = new List<object>();
         for (var w = 0; w < windows.Count; w++)
         {
             var window = windows[w]; var wk = $"w{w}";
             windowJson.Add(new { key = wk, title = window.Title, bounds = Rect(window.Bounds), boundsSpace = "screen" });
-            Visit(window.Root, null, wk, window.Bounds, nodes);
+            Visit(window.Root, null, wk, window.Bounds, nodes, retain);
         }
         return new { schemaVersion = 2, source = "os-accessibility", capturedAt = DateTimeOffset.UtcNow.ToString("O"), windows = windowJson, nodes, notes = Array.Empty<string>() };
     }
-    private static void Visit(AccessibilityElementData e, string? parent, string prefix, AccessibilityRectangle window, List<object> nodes, string? segment = null)
+    private static void Visit(AccessibilityElementData e, string? parent, string prefix, AccessibilityRectangle window, List<object> nodes, Action<string, object>? retain, string? segment = null)
     {
         var key = $"{prefix}/{segment ?? Segment(e.Id, 0, false)}";
+        if (e.Live is not null) retain?.Invoke(key, e.Live);
         nodes.Add(new { key, parentKey = parent, id = e.Id, platformRole = e.PlatformRole, role = e.Role, name = e.Name,
             states = States(e), value = e.Value, bounds = Rect(e.Bounds), onScreen = Intersects(e.Bounds, window) });
         var duplicate = e.Children.Where(x => x.Id is not null).GroupBy(x => x.Id, StringComparer.Ordinal).Where(x => x.Count() > 1).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
-        for (var i = 0; i < e.Children.Count; i++) Visit(e.Children[i], key, key, window, nodes, Segment(e.Children[i].Id, i, e.Children[i].Id is not null && duplicate.Contains(e.Children[i].Id)));
+        for (var i = 0; i < e.Children.Count; i++) Visit(e.Children[i], key, key, window, nodes, retain, Segment(e.Children[i].Id, i, e.Children[i].Id is not null && duplicate.Contains(e.Children[i].Id)));
     }
     private static string Segment(string? id, int index, bool duplicate) => id is null || duplicate ? index.ToString(System.Globalization.CultureInfo.InvariantCulture) : IsNumericLiteral(id) ? $"~2{id}" : id.Replace("~", "~0").Replace("/", "~1");
     private static bool IsNumericLiteral(string id) => id.Length > 0 && id.All(char.IsAsciiDigit);

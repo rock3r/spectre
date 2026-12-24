@@ -22,13 +22,14 @@ internal static class AccessibilitySessionProtocol
         Pinned? pinned = null;
         WindowsAppWindowCatalog? windows = null;
         long nextSnapshotId = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000L;
+        var retained = new AccessibilityElementRetention();
         try
         {
             string? line;
             while ((line = input.ReadLine()) is not null)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                output.WriteLine(Handle(reader, line, ref pinned, ref windows, ref nextSnapshotId));
+                output.WriteLine(Handle(reader, line, ref pinned, ref windows, ref nextSnapshotId, retained));
                 output.Flush();
             }
             return 0;
@@ -41,7 +42,7 @@ internal static class AccessibilitySessionProtocol
     }
 
     private static string Handle(IAccessibilityTreeReader reader, string line, ref Pinned? pinned,
-        ref WindowsAppWindowCatalog? windows, ref long nextSnapshotId)
+        ref WindowsAppWindowCatalog? windows, ref long nextSnapshotId, AccessibilityElementRetention retained)
     {
         long id = 0;
         try
@@ -53,9 +54,10 @@ internal static class AccessibilitySessionProtocol
             var op = String(root, "op");
             return op switch
             {
-                "pin" => Pin(id, root, ref pinned, ref windows),
-                "snapshot" => Snapshot(reader, id, root, pinned, ref nextSnapshotId),
+                "pin" => Pin(id, root, ref pinned, ref windows, retained),
+                "snapshot" => Snapshot(reader, id, root, pinned, ref nextSnapshotId, retained),
                 "windows" => Windows(id, root, pinned, ref windows),
+                "act" => Act(id, root, pinned, retained),
                 _ => Error(id, "invalid-request", $"unknown accessibility session op '{op}'"),
             };
         }
@@ -70,7 +72,7 @@ internal static class AccessibilitySessionProtocol
     }
 
     private static string Pin(long id, JsonElement root, ref Pinned? pinned,
-        ref WindowsAppWindowCatalog? windows)
+        ref WindowsAppWindowCatalog? windows, AccessibilityElementRetention retained)
     {
         var pidValue = Integer(root, "pid");
         if (pidValue <= 0 || pidValue > int.MaxValue)
@@ -89,6 +91,7 @@ internal static class AccessibilitySessionProtocol
             pinned?.Process.Dispose();
             windows?.Dispose();
             windows = null;
+            retained.Clear();
             pinned = new Pinned { Process = process, Pid = pid, CreationTime = creation };
             return JsonSerializer.Serialize(new
             {
@@ -112,23 +115,11 @@ internal static class AccessibilitySessionProtocol
     }
 
     private static string Snapshot(IAccessibilityTreeReader reader, long id, JsonElement root, Pinned? pinned,
-        ref long nextSnapshotId)
+        ref long nextSnapshotId, AccessibilityElementRetention retained)
     {
         if (pinned is null)
             return Error(id, "target-exited", "process must be pinned before reading the tree");
-        long liveCreation;
-        try
-        {
-            if (pinned.Process.HasExited)
-                return Error(id, "target-exited", $"pinned process {pinned.Pid} exited");
-            liveCreation = CreationTimeOrThrow(pinned.Process);
-        }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-        {
-            return Error(id, "target-exited", $"pinned process {pinned.Pid} exited");
-        }
-        if (liveCreation != pinned.CreationTime)
-            return Error(id, "target-exited", $"pinned process {pinned.Pid} identity changed");
+        if (TargetExited(pinned) is { } exited) return Error(id, "target-exited", exited);
         var maximumDepth = PositiveInt(root, "maximumDepth");
         var maximumNodeCount = PositiveInt(root, "maximumNodeCount");
         var timeoutMs = PositiveLong(root, "timeoutMs");
@@ -142,12 +133,15 @@ internal static class AccessibilitySessionProtocol
                 return SessionError(id, "target-not-found", "No matching top-level window was found", null);
             var snapshotId = nextSnapshotId;
             nextSnapshotId += 1;
+            var elements = new Dictionary<string, object>(StringComparer.Ordinal);
+            var snapshot = AccessibilitySnapshotProtocol.Snapshot(windows, (key, live) => elements[key] = live);
+            retained.Store(snapshotId, elements);
             return JsonSerializer.Serialize(new
             {
                 id,
                 ok = true,
                 snapshotId,
-                snapshot = AccessibilitySnapshotProtocol.Snapshot(windows),
+                snapshot,
             }, AccessibilitySnapshotProtocol.JsonOptions);
         }
         catch (AccessibilityLimitException e)
@@ -165,6 +159,66 @@ internal static class AccessibilitySessionProtocol
         catch (System.Runtime.InteropServices.COMException e)
         {
             return Error(id, "no-accessibility-tree", $"UI Automation failed: {e.Message}");
+        }
+    }
+
+    private static string? TargetExited(Pinned pinned)
+    {
+        try
+        {
+            if (pinned.Process.HasExited) return $"pinned process {pinned.Pid} exited";
+            return CreationTimeOrThrow(pinned.Process) == pinned.CreationTime
+                ? null
+                : $"pinned process {pinned.Pid} identity changed";
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return $"pinned process {pinned.Pid} exited";
+        }
+    }
+
+    private static string Act(long id, JsonElement root, Pinned? pinned, AccessibilityElementRetention retained)
+    {
+        var snapshotId = Integer(root, "snapshotId");
+        var nodeKey = String(root, "nodeKey");
+        var action = String(root, "action");
+        var value = root.TryGetProperty("value", out var raw) && raw.ValueKind == JsonValueKind.String ? raw.GetString() : null;
+        var timeoutMs = PositiveLong(root, "timeoutMs");
+        if (pinned is null) return Error(id, "target-exited", "process must be pinned before acting on it");
+        if (TargetExited(pinned) is { } exited) return Error(id, "target-exited", exited);
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            var live = retained.Find(snapshotId, nodeKey);
+            var element = live as IAccessibilityActionElement ??
+                new UiaActionElement((System.Windows.Automation.AutomationElement)live);
+            var wasForeground = ForegroundWindow.BelongsTo(pinned.Pid);
+            // Apps apply changes on their own message loop, so give the new state a moment to appear.
+            var settleUntil = Math.Min(timeoutMs, watch.ElapsedMilliseconds + 500);
+            var outcome = AccessibilityActionRunner.Run(action, value, element,
+                settle: () =>
+                {
+                    if (watch.ElapsedMilliseconds + 20 >= settleUntil) return false;
+                    Thread.Sleep(20);
+                    return true;
+                },
+                expired: () => watch.ElapsedMilliseconds >= timeoutMs);
+            var activated = !wasForeground && ForegroundWindow.BelongsTo(pinned.Pid);
+            return JsonSerializer.Serialize(new
+            {
+                id,
+                ok = true,
+                outcome = new
+                {
+                    submission = outcome.Submission,
+                    effect = outcome.Effect,
+                    sideEffects = activated ? new[] { new { kind = "activation", detail = (string?)null } } : [],
+                },
+            }, AccessibilitySnapshotProtocol.JsonOptions);
+        }
+        catch (AccessibilityActionException e)
+        {
+            return Error(id, e.Code, e.Message);
         }
     }
 

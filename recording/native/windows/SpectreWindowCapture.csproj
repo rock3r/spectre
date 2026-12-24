@@ -25,6 +25,7 @@
     <Compile Include="SampleClock.cs" />
     <Compile Include="StillsProtocol.cs" />
     <Compile Include="AccessibilitySnapshot.cs" />
+    <Compile Include="AccessibilityActions.cs" />
     <Compile Include="AccessibilitySession.cs" />
     <Compile Include="AppWindows.cs" />
     <Compile Include="WindowsUiaTreeReader.cs" />
