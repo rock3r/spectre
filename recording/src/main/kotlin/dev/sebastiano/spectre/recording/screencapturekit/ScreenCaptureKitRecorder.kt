@@ -116,6 +116,26 @@ internal constructor(
         return startHelper(output, argv) {}
     }
 
+    /** Starts a recording of one window by exact CGWindowID, validating its owner PID. */
+    public fun startWindowById(
+        windowId: Long,
+        windowOwnerPid: Long,
+        output: Path,
+        options: RecordingOptions,
+        cropInWindow: Rectangle? = null,
+    ): RecordingHandle {
+        require(windowId > 0) { "windowId must be positive" }
+        return startWindowArgs(
+            windowOwnerPid = windowOwnerPid,
+            titleContains = null,
+            frame = null,
+            windowId = windowId,
+            output = output,
+            options = options,
+            crop = cropInWindow,
+        )
+    }
+
     private fun startWindow(
         window: TitledWindow,
         windowOwnerPid: Long,
@@ -136,12 +156,36 @@ internal constructor(
         }
 
         val framed = window.ownerScopedFrame(windowOwnerPid, matchesSubstring = true)
+        return startWindowArgs(
+            windowOwnerPid = windowOwnerPid,
+            titleContains = if (framed == null) checkNotNull(window.title) else null,
+            frame = framed?.logicalFrame,
+            windowId = null,
+            output = output,
+            options = options,
+            crop = crop,
+        )
+    }
+
+    private fun startWindowArgs(
+        windowOwnerPid: Long,
+        titleContains: String?,
+        frame: Rectangle?,
+        windowId: Long?,
+        output: Path,
+        options: RecordingOptions,
+        crop: Rectangle?,
+    ): RecordingHandle {
+        validateOptions(options)
+        val helperPath = helperExtractor.extract()
+        output.toAbsolutePath().parent?.let(Files::createDirectories)
         val argv =
             HelperArguments(
                     source = HelperSource.Window,
                     pid = windowOwnerPid,
-                    titleContains = if (framed == null) checkNotNull(window.title) else null,
-                    frame = framed?.logicalFrame,
+                    titleContains = titleContains,
+                    windowId = windowId,
+                    frame = frame,
                     crop = crop,
                     output = output,
                     fps = options.frameRate,

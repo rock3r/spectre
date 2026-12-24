@@ -14,15 +14,9 @@ import dev.sebastiano.spectre.core.app.PinnedProcess
 import dev.sebastiano.spectre.core.app.ProviderFrameId
 import dev.sebastiano.spectre.core.app.SnapshotRef
 import dev.sebastiano.spectre.core.app.WindowBinding
-import dev.sebastiano.spectre.recording.LinuxNativeScreenshotter
-import dev.sebastiano.spectre.recording.LinuxX11Recorder
-import dev.sebastiano.spectre.recording.RecordingOptions
 import dev.sebastiano.spectre.recording.RecordingResult
-import java.awt.image.BufferedImage
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.imageio.ImageIO
 
 /** Parsed `open --window` selector for an app-session window. */
 internal sealed interface AppWindowSelector {
@@ -85,6 +79,7 @@ internal class AppSessionAutomator(
         ),
 ) : DaemonSessionAutomator {
     private val closed = AtomicBoolean(false)
+    private val windowCapture = AppWindowCapture(pinnedProcess.pid)
 
     fun accessibilitySnapshot(request: DaemonRequest.AccessibilityTree): DaemonResponse {
         if (closed.get()) return detachedError()
@@ -669,28 +664,10 @@ internal class AppSessionAutomator(
                 "app sessions have no Compose surfaces; select a window instead of a surface id",
             )
         }
-        val xid = resolveNativeXid(windowIndex ?: 0)
-        val image =
-            try {
-                LinuxNativeScreenshotter().captureWindowByXid(xid)
-            } catch (exception: IllegalArgumentException) {
-                // Thrown before any capture, for example on Wayland, which has no XID capture.
-                throw AppSessionException(
-                    AppSessionErrorCode.UnsupportedForBinding,
-                    exception.message ?: "this window cannot be captured by its native id",
-                    exception,
-                )
-            }
-        return encodePng(image)
+        return windowCapture.screenshot(resolveNativeId(windowIndex ?: 0))
     }
 
-    private fun encodePng(image: BufferedImage): ByteArray {
-        val bytes = ByteArrayOutputStream()
-        check(ImageIO.write(image, "png", bytes)) { "PNG encoder is unavailable" }
-        return bytes.toByteArray()
-    }
-
-    private fun resolveNativeXid(windowIndex: Int): Long {
+    private fun resolveNativeId(windowIndex: Int): Long {
         val windows =
             try {
                 backend.windows(pinnedProcess).windows
@@ -721,7 +698,7 @@ internal class AppSessionAutomator(
         return chosen.nativeId?.toLongOrNull()?.takeIf { it != 0L }
             ?: throw AppSessionException(
                 AppSessionErrorCode.UnsupportedForBinding,
-                "the native window binding has no usable X11 XID",
+                "the native window binding has no usable id",
             )
     }
 
@@ -748,9 +725,9 @@ internal class AppSessionAutomator(
                 "fullscreen recording is not offered for app sessions",
             )
         }
-        val xid = resolveNativeXid(windowIndex)
+        val nativeId = resolveNativeId(windowIndex)
         return recording.startWith(outputPath) { destination ->
-            LinuxX11Recorder().startWindowByXid(xid, destination, RecordingOptions())
+            windowCapture.startRecording(nativeId, destination)
         }
     }
 

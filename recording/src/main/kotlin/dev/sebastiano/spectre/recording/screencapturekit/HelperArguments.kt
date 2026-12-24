@@ -20,6 +20,8 @@ internal data class HelperArguments(
     val source: HelperSource,
     val pid: Long? = null,
     val titleContains: String? = null,
+    /** Exact CGWindowID selector (`--window-id`); exclusive with title and frame. */
+    val windowId: Long? = null,
     /**
      * Untitled-window selector (`--frame`): the window's frame in global points, the same space as
      * AWT bounds. Only valid for [HelperSource.Window]; mutually exclusive with [titleContains].
@@ -52,17 +54,20 @@ internal data class HelperArguments(
         when (source) {
             HelperSource.Window -> {
                 requireNotNull(pid) { "pid is required for window capture" }
+                val selectorCount =
+                    listOf(titleContains != null, frame != null, windowId != null).count { it }
+                require(selectorCount == 1) {
+                    "exactly one of titleContains, frame or windowId is required"
+                }
+                windowId?.let { require(it > 0) { "windowId must be positive" } }
                 if (frame != null) {
-                    require(titleContains == null) {
-                        "titleContains and frame are mutually exclusive window selectors"
-                    }
                     require(frame.width > 0 && frame.height > 0) {
                         "frame must have a positive size; got $frame"
                     }
-                } else {
+                } else if (windowId == null) {
                     val discriminator =
                         requireNotNull(titleContains) {
-                            "titleContains or frame is required for window capture"
+                            "titleContains, frame or windowId is required for window capture"
                         }
                     require(discriminator.isNotBlank()) {
                         "titleContains must be a non-blank substring; the helper rejects empty discriminators"
@@ -109,12 +114,19 @@ internal data class HelperArguments(
             HelperSource.Window -> {
                 add("--pid")
                 add(pid.toString())
-                if (frame != null) {
-                    add("--frame")
-                    add(listOf(frame.x, frame.y, frame.width, frame.height).joinToString(","))
-                } else {
-                    add("--title-contains")
-                    add(titleContains.orEmpty())
+                when {
+                    frame != null -> {
+                        add("--frame")
+                        add(listOf(frame.x, frame.y, frame.width, frame.height).joinToString(","))
+                    }
+                    windowId != null -> {
+                        add("--window-id")
+                        add(windowId.toString())
+                    }
+                    else -> {
+                        add("--title-contains")
+                        add(titleContains.orEmpty())
+                    }
                 }
                 crop?.let { c ->
                     add("--crop")
