@@ -293,6 +293,14 @@ same-process close/reopen binds the new XID only. On Wayland there is no composi
 ordinary clients: windows come from AT-SPI frames with `provider-frame` bindings, native metadata is
 null, `discovery` is `partial`, and `notes` says so.
 
+### No joined binding
+
+No helper reports a `joined` binding, so `capture` on an app session fails with
+`unsupported-for-binding`. Use `screenshot` and `tree` as separate commands. A joined capture needs
+proof that the still and the tree belong to the same window instance. On Windows, calls on a
+retained UI Automation element succeed again after its HWND is destroyed and reused, and describe
+the new window (#695). macOS and X11 have no exact join. A matching title and frame is not proof.
+
 ### Snapshot ids and app node refs
 
 A successful session `snapshot` response includes a `snapshotId` (monotonic for that helper
