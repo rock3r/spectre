@@ -204,6 +204,10 @@ For a typical session:
 # 1. Discover attachable JVMs (same OS user; daemon/CLI excluded).
 spectre ps --json
 
+# Or list every process with visible windows, including apps that do not run on a JVM.
+# Open those with `spectre open --pid <pid>` instead of `attach`.
+spectre ps --apps
+
 # 2. Attach and keep the session id.
 SESSION=$(spectre attach <pid> --json | jq -r .sessionId)
 

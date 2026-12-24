@@ -261,6 +261,35 @@ class DaemonAppSessionTest {
     }
 
     @Test
+    fun `listing apps names each process and closes the helper`() {
+        var closed = false
+        val self = ProcessHandle.current().pid()
+        val helper = FakeAppSessionBackend(closeAction = { closed = true })
+        val registry =
+            DaemonSessionRegistry(
+                hotReloadSessionFactory = { null },
+                attachAutomator = { TestDaemonSessionAutomator() },
+                appSessionBackendFactory = {
+                    object : AppSessionBackend by helper {
+                        override fun apps() =
+                            AppWindowOwnerList(
+                                AppWindowDiscovery.Complete,
+                                listOf(DaemonAppSummary(self, windowTitles = listOf("Main"))),
+                                emptyList(),
+                            )
+                    }
+                },
+            )
+
+        val apps = assertIs<DaemonResponse.Apps>(registry.handle(DaemonRequest.ListApps))
+
+        val app = apps.apps.single()
+        assertEquals(self, app.pid)
+        assertTrue(app.name.orEmpty().startsWith("java"), "name: ${app.name}")
+        assertTrue(closed)
+    }
+
+    @Test
     fun `detach cancels a stuck app session tree read and does not block`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

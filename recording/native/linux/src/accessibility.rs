@@ -143,6 +143,21 @@ pub(crate) struct Response {
     error: Option<Error>,
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+struct AppWindowOwner {
+    pid: u32,
+    titles: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct AppsReply {
+    id: u64,
+    ok: bool,
+    discovery: &'static str,
+    apps: Vec<AppWindowOwner>,
+    notes: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionWindow {
@@ -317,11 +332,115 @@ pub fn serve_session() -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let response = handle_session_line(line.trim_end(), &mut state);
-        serde_json::to_writer(&mut stdout, &response)?;
+        match apps_request(line.trim_end()) {
+            Some(request) => match session_apps(&request) {
+                Ok(reply) => serde_json::to_writer(&mut stdout, &reply)?,
+                Err(response) => serde_json::to_writer(&mut stdout, &response)?,
+            },
+            None => {
+                let response = handle_session_line(line.trim_end(), &mut state);
+                serde_json::to_writer(&mut stdout, &response)?;
+            }
+        }
         stdout.write_all(b"\n")?;
         stdout.flush()?;
     }
+}
+
+fn apps_request(line: &str) -> Option<SessionRequest> {
+    serde_json::from_str::<SessionRequest>(line)
+        .ok()
+        .filter(|request| request.op == "apps")
+}
+
+/// Lists processes that own windows. Needs no pinned process.
+fn session_apps(request: &SessionRequest) -> std::result::Result<AppsReply, Response> {
+    let wayland = is_wayland_session();
+    let mut notes = Vec::new();
+    let windows = if wayland {
+        let (owners, unanswered) = accessible_window_owners()
+            .map_err(|(code, message, _)| session_error(request.id, code, &message))?;
+        notes.push(
+            "Wayland has no window list, so only apps on the accessibility bus are shown".into(),
+        );
+        if unanswered > 0 {
+            notes.push(format!("{unanswered} app(s) did not answer and may be missing"));
+        }
+        owners
+    } else {
+        let display = std::env::var("DISPLAY").ok();
+        crate::x11_window::X11ProcessWindowSession::list_all(display.as_deref())
+            .map_err(|error| session_error(request.id, "unsupported-target", &format!("{error:#}")))?
+    };
+    Ok(AppsReply {
+        id: request.id,
+        ok: true,
+        discovery: if wayland { "partial" } else { "complete" },
+        apps: group_by_owner(windows),
+        notes,
+    })
+}
+
+fn group_by_owner(windows: Vec<(u32, Option<String>)>) -> Vec<AppWindowOwner> {
+    let mut apps = std::collections::BTreeMap::<u32, Vec<String>>::new();
+    for (pid, title) in windows {
+        let titles = apps.entry(pid).or_default();
+        titles.extend(title.filter(|title| !title.trim().is_empty()));
+    }
+    apps.into_iter()
+        .map(|(pid, titles)| AppWindowOwner { pid, titles })
+        .collect()
+}
+
+/// One app's share of the listing time, so that a hung app cannot use all of it.
+fn provider_deadline(now: Instant, overall: Instant) -> Instant {
+    overall.min(now + Duration::from_millis(250))
+}
+
+/// Reads (pid, title) for each AT-SPI window, and counts apps that did not answer in time.
+/// Never turns the accessibility service on.
+fn accessible_window_owners(
+) -> std::result::Result<(Vec<(u32, Option<String>)>, usize), CaptureError> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let session = Connection::new_session().map_err(|e| timed_err(deadline, e))?;
+    let status = fresh_status_proxy(&session, deadline)?;
+    let enabled: bool = get_property(&status, "org.a11y.Status", "IsEnabled")
+        .map_err(|e| timed_err(deadline, e))?;
+    if !enabled {
+        return Err((
+            "accessibility-disabled",
+            "the session accessibility service is disabled, and Wayland has no other window list"
+                .into(),
+            None,
+        ));
+    }
+    let (address,): (String,) = status
+        .method_call("org.a11y.Bus", "GetAddress", ())
+        .map_err(|e| timed_err(deadline, e))?;
+    let bus = Arc::new(SyncConnection::new_address(&address).map_err(|e| timed_err(deadline, e))?);
+    let root = Address {
+        bus: "org.a11y.atspi.Registry".into(),
+        path: ATSPI_ROOT.into(),
+    };
+    let mut owners = Vec::new();
+    let mut unanswered = 0;
+    for app in children(&bus, &root, deadline).map_err(|e| timed_err(deadline, e))? {
+        // An app that exits or hangs while it is listed must not hide the others.
+        let budget = provider_deadline(Instant::now(), deadline);
+        let Ok(Some(pid)) = connection_pid(&bus, &app.bus, budget) else {
+            unanswered += 1;
+            continue;
+        };
+        let Ok(windows) = children(&bus, &app, budget) else {
+            unanswered += 1;
+            continue;
+        };
+        for window in windows {
+            let title = read_node(&bus, &window, budget).ok().and_then(|node| node.name);
+            owners.push((pid, title));
+        }
+    }
+    Ok((owners, unanswered))
 }
 
 fn handle_session_line(line: &str, state: &mut SessionState) -> Response {
@@ -4676,6 +4795,27 @@ mod tests {
         assert_eq!(observed_when(Some(true)), "observed");
         assert_eq!(observed_when(Some(false)), "not-observed");
         assert_eq!(observed_when(None), "not-checked");
+    }
+
+    #[test]
+    fn window_owners_are_grouped_by_process() {
+        let apps = group_by_owner(vec![
+            (9, Some("Second".into())),
+            (4, None),
+            (9, Some("  ".into())),
+            (9, Some("Third".into())),
+        ]);
+        let expected = |pid, titles: &[&str]| AppWindowOwner {
+            pid,
+            titles: titles.iter().map(|title| title.to_string()).collect(),
+        };
+        assert_eq!(apps, vec![expected(4, &[]), expected(9, &["Second", "Third"])]);
+        assert!(apps_request(r#"{"id":1,"op":"apps"}"#).is_some());
+        let now = Instant::now();
+        let overall = now + Duration::from_secs(2);
+        assert!(provider_deadline(now, overall) < overall);
+        assert_eq!(provider_deadline(overall, overall), overall);
+        assert!(apps_request(r#"{"id":1,"op":"windows"}"#).is_none());
     }
 
     #[test]

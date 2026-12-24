@@ -395,4 +395,24 @@ final class AccessibilitySnapshotTests: XCTestCase {
     private func request(_ target: String) throws -> AccessibilitySnapshotRequest {
         try AccessibilitySnapshotRequest.decode(Data("{\"target\":\(target),\"maximumDepth\":2,\"maximumNodeCount\":3,\"timeoutMs\":10}".utf8))
     }
+
+    func testWindowOwnersKeepOnlyNormalWindowsGroupedByProcess() {
+        func info(_ pid: Int32, _ title: String?, layer: Int = 0, number: Int) -> [String: Any] {
+            var info: [String: Any] = [
+                kCGWindowOwnerPID as String: NSNumber(value: pid),
+                kCGWindowLayer as String: NSNumber(value: layer),
+                kCGWindowNumber as String: NSNumber(value: number),
+                kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": 100, "Height": 50],
+            ]
+            info[kCGWindowName as String] = title
+            return info
+        }
+
+        XCTAssertEqual(
+            MacWindowOwner.group([
+                info(9, "Second", number: 1), info(4, nil, number: 2),
+                info(9, "Third", number: 3), info(7, "Menu bar", layer: 25, number: 4),
+            ]),
+            [.init(pid: 4, titles: []), .init(pid: 9, titles: ["Second", "Third"])])
+    }
 }

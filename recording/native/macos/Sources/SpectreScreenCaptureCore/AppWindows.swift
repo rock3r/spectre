@@ -42,6 +42,25 @@ enum MacWindowFilter {
     }
 }
 
+/// A process that owns at least one normal, on-screen window.
+struct MacWindowOwner: Equatable {
+    let pid: pid_t
+    let titles: [String]
+
+    static func list() -> [MacWindowOwner]? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        return (CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]).map(group)
+    }
+
+    static func group(_ infos: [[String: Any]]) -> [MacWindowOwner] {
+        let pids = Set(infos.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value })
+        return pids.sorted().compactMap { pid in
+            let windows = MacWindowFilter.filter(infos, pid: pid)
+            return windows.isEmpty ? nil : .init(pid: pid, titles: windows.compactMap(\.title))
+        }
+    }
+}
+
 struct MacProviderWindow {
     let element: AXUIElement
     let title: String?

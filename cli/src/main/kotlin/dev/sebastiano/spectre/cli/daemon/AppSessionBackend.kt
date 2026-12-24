@@ -55,6 +55,10 @@ internal interface AppSessionBackend : AutoCloseable {
         allowAccessibilityEnable: Boolean = false,
     ): AppSessionWindowList
 
+    /** Lists processes that own visible windows. Needs no pinned process. */
+    @Throws(IOException::class)
+    fun apps(): AppWindowOwnerList = throw IOException("this backend cannot list apps")
+
     @Throws(IOException::class)
     fun act(
         snapshotId: Long,
@@ -66,6 +70,12 @@ internal interface AppSessionBackend : AutoCloseable {
 
     override fun close()
 }
+
+internal data class AppWindowOwnerList(
+    val discovery: AppWindowDiscovery,
+    val apps: List<DaemonAppSummary>,
+    val notes: List<String>,
+)
 
 internal data class AppSessionWindowList(
     val discovery: AppWindowDiscovery,
@@ -192,13 +202,47 @@ internal class HelperSessionAppSessionBackend(
         }
     }
 
+    override fun apps(): AppWindowOwnerList {
+        val envelope =
+            exchange(
+                buildJsonObject {
+                    put("id", nextRequestId.incrementAndGet())
+                    put("op", "apps")
+                },
+                WINDOWS_TIMEOUT_MS,
+            )
+        if (!isSuccess(envelope)) throw errorFrom(envelope)
+        val apps =
+            envelope["apps"] as? JsonArray
+                ?: throw IllegalArgumentException("helper apps response is missing apps")
+        return AppWindowOwnerList(
+            parseDiscovery(envelope),
+            apps.map { element ->
+                val app = element as? JsonObject
+                val pid = (app?.get("pid") as? JsonPrimitive)?.longOrNull
+                DaemonAppSummary(
+                    pid ?: throw IllegalArgumentException("helper app entry is missing pid"),
+                    windowTitles = strings(app["titles"]),
+                )
+            },
+            strings(envelope["notes"]),
+        )
+    }
+
+    private fun strings(element: Any?): List<String> =
+        (element as? JsonArray).orEmpty().mapNotNull {
+            (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content
+        }
+
+    private fun parseDiscovery(envelope: JsonObject): AppWindowDiscovery =
+        when (val raw = stringField(envelope, "discovery")) {
+            "complete" -> AppWindowDiscovery.Complete
+            "partial" -> AppWindowDiscovery.Partial
+            else -> throw IllegalArgumentException("unknown window discovery '$raw'")
+        }
+
     private fun parseWindowList(envelope: JsonObject): AppSessionWindowList {
-        val discovery =
-            when (val raw = stringField(envelope, "discovery")) {
-                "complete" -> AppWindowDiscovery.Complete
-                "partial" -> AppWindowDiscovery.Partial
-                else -> throw IllegalArgumentException("unknown window discovery '$raw'")
-            }
+        val discovery = parseDiscovery(envelope)
         val windowsJson =
             envelope["windows"] as? JsonArray
                 ?: throw IllegalArgumentException("helper windows response is missing windows")

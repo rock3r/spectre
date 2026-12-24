@@ -80,6 +80,16 @@ object AccessibilityHelperFixture {
                             )
                         else sessionWindowsResponse(id, discovery = "complete"),
                     )
+                "apps" ->
+                    writeLine(
+                        writer,
+                        Json.parseToJsonElement(
+                                """{"id":$id,"ok":true,"discovery":"partial",""" +
+                                    """"apps":[{"pid":7,"titles":["One","Two"]},""" +
+                                    """{"pid":9,"titles":[]}],"notes":["partial list"]}"""
+                            )
+                            .jsonObject,
+                    )
                 "act" -> {
                     val response = sessionActResponse(id, request)
                     if (response == null) return
