@@ -793,11 +793,15 @@ fn perform_atspi_action(
         }
     };
     let proxy = bus.with_proxy(&address.bus, address.path.clone(), remaining(deadline));
-    let interfaces = property_or_empty::<Vec<String>>(
-        &proxy,
-        "org.a11y.atspi.Accessible",
-        "Interfaces",
-    );
+    let interfaces: Vec<String> = proxy
+        .method_call::<(Vec<String>,), _, _, _>(
+            "org.a11y.atspi.Accessible",
+            "GetInterfaces",
+            (),
+        )
+        .ok()
+        .map(|(names,)| names)
+        .unwrap_or_default();
     let before = if action == "toggle"
         || action == "increment"
         || action == "decrement"
@@ -867,24 +871,17 @@ fn perform_atspi_action(
                 .map(|()| true)
         }
         _ => {
+            let expanded_before = before
+                .as_ref()
+                .map(|node| node.states.iter().any(|s| s == "expanded"));
+            if action == "expand" && expanded_before == Some(true) {
+                return Ok(action_outcome("none", "observed"));
+            }
+            if action == "collapse" && expanded_before == Some(false) {
+                return Ok(action_outcome("none", "observed"));
+            }
             let names = atspi_action_names(&proxy);
             let Some(index) = choose_action_index(action, &names) else {
-                if action == "expand"
-                    && before
-                        .as_ref()
-                        .map(|node| node.states.iter().any(|s| s == "expanded"))
-                        .unwrap_or(false)
-                {
-                    return Ok(action_outcome("none", "observed"));
-                }
-                if action == "collapse"
-                    && before
-                        .as_ref()
-                        .map(|node| !node.states.iter().any(|s| s == "expanded"))
-                        .unwrap_or(false)
-                {
-                    return Ok(action_outcome("none", "observed"));
-                }
                 return Ok(action_outcome("none", "not-checked"));
             };
             proxy
@@ -1022,7 +1019,13 @@ fn choose_action_index(action: &str, names: &[String]) -> Option<usize> {
         "expand" => &["expand", "open", "show", "press", "click"],
         "collapse" => &["collapse", "close", "hide", "press", "click"],
         "show-menu" => &["showmenu", "show menu", "menu", "press", "click"],
-        "scroll-into-view" => &["scrollintoview", "scroll into view", "show", "press"],
+        "scroll-into-view" => &[
+            "scrollintoview",
+            "scroll into view",
+            "scrollto",
+            "scroll",
+            "show",
+        ],
         "increment" => &["increment", "increase", "press"],
         "decrement" => &["decrement", "decrease", "press"],
         _ => &[],
@@ -1035,13 +1038,7 @@ fn choose_action_index(action: &str, names: &[String]) -> Option<usize> {
             return Some(index);
         }
     }
-    if action == "press" && !names.is_empty() {
-        Some(0)
-    } else if action == "scroll-into-view" && !names.is_empty() {
-        Some(0)
-    } else {
-        None
-    }
+    None
 }
 
 fn property_or_empty<T: for<'b> dbus::arg::Get<'b> + Default + 'static>(
@@ -2463,9 +2460,10 @@ fn rename_subtree(nodes: &mut [Node], old_prefix: &str, new_prefix: &str) {
         let prefix = old_prefix.to_string();
         let replacement = new_prefix.to_string();
         let keys: Vec<String> = captured.keys().cloned().collect();
+        let descendant_prefix = format!("{prefix}/");
         let renames: Vec<(String, String, Address)> = keys
             .into_iter()
-            .filter(|key| key.starts_with(&prefix))
+            .filter(|key| key == &prefix || key.starts_with(&descendant_prefix))
             .map(|key| {
                 let new_key = format!("{replacement}{}", &key[old_prefix.len()..]);
                 let address = captured.remove(&key).expect("captured key exists");
