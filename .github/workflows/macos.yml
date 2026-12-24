@@ -57,7 +57,7 @@ jobs:
           cargo build --locked --manifest-path fixtures/accesskit/Cargo.toml
           swift build --package-path recording/native/macos
           python3 fixtures/accesskit/test_actions.py \
-            "$(swift build --package-path recording/native/macos --show-bin-path)/spectre-screencapture" \
+            "$(swift build --package-path recording/native/macos --show-bin-path)/SpectreScreenCapture" \
             fixtures/accesskit/target/debug/spectre-accesskit-fixture
 
   recording-macos:
