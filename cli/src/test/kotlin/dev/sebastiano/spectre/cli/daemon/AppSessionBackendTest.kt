@@ -127,6 +127,8 @@ class AppSessionBackendTest {
     fun `helper session act covers outcomes and side effects`() {
         val backend = backend("session")
         try {
+            // Start the fixture JVM first, so its startup does not count against act timeouts.
+            backend.pin(123)
             val press = backend.act(1, "w0/opener", "press", null, 1_000)
             assertEquals(ActionSubmission.Complete, press.submission)
             assertEquals(ActionEffect.NotChecked, press.effect)
@@ -183,6 +185,8 @@ class AppSessionBackendTest {
     fun `helper stale ref and stale node keep their structured codes`() {
         val backend = backend("session")
         try {
+            // Start the fixture JVM first, so its startup does not count against act timeouts.
+            backend.pin(123)
             val staleRef =
                 assertFailsWith<AppSessionException> {
                     backend.act(1, "w0/stale-ref", "press", null, 1_000)
