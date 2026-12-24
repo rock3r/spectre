@@ -1,5 +1,6 @@
 package dev.sebastiano.spectre.cli.daemon
 
+import dev.sebastiano.spectre.core.app.AppSessionErrorCode
 import dev.sebastiano.spectre.core.app.AppSessionException
 import dev.sebastiano.spectre.core.app.PinnedProcess
 import java.io.IOException
@@ -17,6 +18,22 @@ internal class AppSessionOperations(
         synchronized(lock) {
             sessionId != null && sessionsById[sessionId]?.automator is AppSessionAutomator
         }
+
+    /** Handles requests that only app sessions support; null means another handler owns it. */
+    fun handleAppOnly(request: DaemonRequest): DaemonResponse? =
+        when (request) {
+            is DaemonRequest.Open -> open(request)
+            is DaemonRequest.FindAppNode -> findNodes(request) ?: appSessionOnly("findAppNode")
+            is DaemonRequest.Act -> act(request) ?: appSessionOnly("act")
+            else -> null
+        }
+
+    private fun appSessionOnly(operation: String): DaemonResponse.Error =
+        DaemonResponse.Error(
+            DaemonErrorCode.UnsupportedForSession,
+            "$operation is only available for app sessions",
+            category = AppSessionErrorCode.UnsupportedForSession.wireName,
+        )
 
     fun open(request: DaemonRequest.Open): DaemonResponse {
         if (request.pid <= 0) {

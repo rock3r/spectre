@@ -63,10 +63,12 @@ public object DaemonProtocol {
         recordingOrCaptureVersion(request)?.let {
             return it
         }
+        appSessionVersion(request)?.let {
+            return it
+        }
         return when (request) {
             is DaemonRequest.Hello,
             is DaemonRequest.AccessibilityTree -> versionFor(MINIMUM_PROTOCOL_MINOR)
-            is DaemonRequest.Open -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
             is DaemonRequest.Attach,
             is DaemonRequest.Detach,
             DaemonRequest.ListSessions,
@@ -89,16 +91,23 @@ public object DaemonProtocol {
             is DaemonRequest.FindByText,
             is DaemonRequest.FindByContentDescription,
             is DaemonRequest.FindByRole -> versionFor(SELECTOR_PARITY_INTRODUCED_MINOR)
-            is DaemonRequest.FindAppNode -> versionFor(APP_SELECTORS_INTRODUCED_MINOR)
-            is DaemonRequest.Act -> versionFor(APP_SELECTORS_INTRODUCED_MINOR)
             is DaemonRequest.ListJvmProcesses -> versionFor(LIST_JVM_PROCESSES_INTRODUCED_MINOR)
             is DaemonRequest.StartRecording,
             is DaemonRequest.StopRecording,
             is DaemonRequest.RecordingStatus,
             is DaemonRequest.Capture,
             is DaemonRequest.Screenshot -> error("handled by recordingOrCaptureVersion")
+            else -> error("handled by appSessionVersion")
         }
     }
+
+    private fun appSessionVersion(request: DaemonRequest): DaemonProtocolVersion? =
+        when (request) {
+            is DaemonRequest.Open -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
+            is DaemonRequest.FindAppNode,
+            is DaemonRequest.Act -> versionFor(APP_SELECTORS_INTRODUCED_MINOR)
+            else -> null
+        }
 
     private fun recordingOrCaptureVersion(request: DaemonRequest): DaemonProtocolVersion? =
         when (request) {

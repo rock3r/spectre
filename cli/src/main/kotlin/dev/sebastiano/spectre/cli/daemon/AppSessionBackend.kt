@@ -84,6 +84,7 @@ private const val HELPER_EOF: String = "\u0000spectre-helper-eof"
  * over newline-delimited JSON. The helper's own native calls keep their deadline; this client also
  * bounds the wait so a stuck helper is killed and fails closed.
  */
+@Suppress("TooManyFunctions")
 internal class HelperSessionAppSessionBackend(
     private val helperExecutable: () -> Path = ::locateAccessibilityHelper,
     private val command: (Path) -> List<String> = {
@@ -246,6 +247,7 @@ internal class HelperSessionAppSessionBackend(
         )
     }
 
+    @Suppress("SwallowedException")
     override fun act(
         snapshotId: Long,
         nodeKey: String,
@@ -271,8 +273,9 @@ internal class HelperSessionAppSessionBackend(
             } catch (timeout: HelperSessionTimeoutException) {
                 close()
                 return ActionOutcome(ActionSubmission.Unknown, ActionEffect.NotChecked)
+            } catch (exception: AppSessionBackendException) {
+                throw exception
             } catch (exception: IOException) {
-                if (exception is AppSessionBackendException) throw exception
                 close()
                 return ActionOutcome(ActionSubmission.Unknown, ActionEffect.NotChecked)
             }
@@ -289,7 +292,12 @@ internal class HelperSessionAppSessionBackend(
             if (mapped != null) {
                 throw AppSessionException(mapped, error.message ?: mapped.wireName)
             }
-            if ((error.message ?: "").contains("unknown accessibility session op 'act'")) {
+            val message = error.message.orEmpty()
+            // The macOS helper words its unknown-op error differently from Linux and Windows.
+            if (
+                message.contains("unknown accessibility session op 'act'") ||
+                    message.contains("unknown op act")
+            ) {
                 throw AppSessionException(
                     AppSessionErrorCode.UnsupportedForSession,
                     "app-session accessibility actions are not implemented by this platform's " +
@@ -305,38 +313,43 @@ internal class HelperSessionAppSessionBackend(
         val outcome =
             envelope["outcome"] as? JsonObject
                 ?: throw IllegalArgumentException("helper act response is missing outcome")
-        val submission =
-            when (val raw = stringField(outcome, "submission")) {
-                "none" -> ActionSubmission.None
-                "complete" -> ActionSubmission.Complete
-                "partial" -> ActionSubmission.Partial
-                "unknown" -> ActionSubmission.Unknown
-                else -> throw IllegalArgumentException("unknown action submission '$raw'")
-            }
-        val effect =
-            when (val raw = stringField(outcome, "effect")) {
-                "observed" -> ActionEffect.Observed
-                "not-observed" -> ActionEffect.NotObserved
-                "not-checked" -> ActionEffect.NotChecked
-                else -> throw IllegalArgumentException("unknown action effect '$raw'")
-            }
-        val sideEffects =
-            (outcome["sideEffects"] as? JsonArray).orEmpty().map { element ->
-                val obj =
-                    element as? JsonObject
-                        ?: throw IllegalArgumentException("side effect is not an object")
-                when (val kind = stringField(obj, "kind")) {
-                    "activation" -> ActionSideEffect.Activation
-                    "focus-change" -> ActionSideEffect.FocusChange
-                    "cleanup-failed" ->
-                        ActionSideEffect.CleanupFailed(
-                            stringField(obj, "detail") ?: "cleanup failed"
-                        )
-                    else -> throw IllegalArgumentException("unknown side effect '$kind'")
-                }
-            }
-        return ActionOutcome(submission, effect, sideEffects)
+        return ActionOutcome(
+            parseActionSubmission(stringField(outcome, "submission")),
+            parseActionEffect(stringField(outcome, "effect")),
+            parseActionSideEffects(outcome),
+        )
     }
+
+    private fun parseActionSubmission(raw: String?): ActionSubmission =
+        when (raw) {
+            "none" -> ActionSubmission.None
+            "complete" -> ActionSubmission.Complete
+            "partial" -> ActionSubmission.Partial
+            "unknown" -> ActionSubmission.Unknown
+            else -> throw IllegalArgumentException("unknown action submission '$raw'")
+        }
+
+    private fun parseActionEffect(raw: String?): ActionEffect =
+        when (raw) {
+            "observed" -> ActionEffect.Observed
+            "not-observed" -> ActionEffect.NotObserved
+            "not-checked" -> ActionEffect.NotChecked
+            else -> throw IllegalArgumentException("unknown action effect '$raw'")
+        }
+
+    private fun parseActionSideEffects(outcome: JsonObject): List<ActionSideEffect> =
+        (outcome["sideEffects"] as? JsonArray).orEmpty().map { element ->
+            val obj =
+                element as? JsonObject
+                    ?: throw IllegalArgumentException("side effect is not an object")
+            when (val kind = stringField(obj, "kind")) {
+                "activation" -> ActionSideEffect.Activation
+                "focus-change" -> ActionSideEffect.FocusChange
+                "cleanup-failed" ->
+                    ActionSideEffect.CleanupFailed(stringField(obj, "detail") ?: "cleanup failed")
+                else -> throw IllegalArgumentException("unknown side effect '$kind'")
+            }
+        }
 
     override fun close() {
         if (closed) return
