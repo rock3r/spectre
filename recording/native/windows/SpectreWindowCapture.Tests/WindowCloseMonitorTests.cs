@@ -25,7 +25,14 @@ public class WindowCloseMonitorTests
     [Fact]
     public async Task AStopRequestJustAfterTheWindowClosedKeepsTheRecording()
     {
-        await Run(() => { stop.CancelAfter(1); return true; });
+        var waited = TimeSpan.Zero;
+        await WindowCloseMonitor.RunAsync(() => true, abort, stop.Token, finished.Token, (time, _) =>
+        {
+            waited = time;
+            stop.Cancel();
+            return Task.CompletedTask;
+        });
+        Assert.Equal(WindowCloseMonitor.StopGrace, waited);
         Assert.False(abort.IsCancellationRequested);
     }
 
