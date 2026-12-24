@@ -1,3 +1,4 @@
+import ApplicationServices
 import Dispatch
 import XCTest
 @testable import SpectreScreenCaptureCore
@@ -157,6 +158,78 @@ final class AccessibilitySnapshotTests: XCTestCase {
         let error = try XCTUnwrap(response["error"] as? [String: Any])
         XCTAssertTrue(error.keys.contains("partialSnapshot"))
         XCTAssertTrue(error["partialSnapshot"] is NSNull)
+    }
+
+    func testMacWindowCorrelationRejectsAmbiguousAndWrongFrameMatches() {
+        let element = AXUIElementCreateSystemWide()
+        let bounds = AccessibilityBounds(x: 10, y: 20, width: 300, height: 200)
+        let native = MacNativeWindow(id: 7, title: "Same", bounds: bounds)
+        let exact = MacProviderWindow(element: element, title: "Same", bounds: bounds)
+        XCTAssertNotNil(MacProviderCorrelation.uniqueMatch(native, providerWindows: [exact]))
+        XCTAssertNil(MacProviderCorrelation.uniqueMatch(native, providerWindows: [exact, exact]))
+        let wrongFrame = MacProviderWindow(element: element, title: "Same",
+            bounds: AccessibilityBounds(x: 40, y: 20, width: 300, height: 200))
+        XCTAssertNil(MacProviderCorrelation.uniqueMatch(native, providerWindows: [wrongFrame]))
+        let otherTitle = MacProviderWindow(element: element, title: "Other", bounds: bounds)
+        XCTAssertNil(MacProviderCorrelation.uniqueMatch(native, providerWindows: [otherTitle]))
+    }
+
+    func testMacScreenMappingConvertsTopLeftBoundsBeforeIntersectingScreens() {
+        let screens = [CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                       CGRect(x: 0, y: 1080, width: 1920, height: 1080)]
+        // A CG-top-left window y=20..220 on the primary screen becomes y=860..1060 in AppKit.
+        let primary = AccessibilityBounds(x: 100, y: 20, width: 400, height: 200)
+        XCTAssertEqual(MacScreenMapping.screen(for: primary, screens: screens,
+                                               primaryHeight: 1080), 0)
+        // A window on the secondary screen above the primary (CG y=-500..-300) maps to
+        // AppKit y=1380..1580, inside the secondary screen's 1080..2160 range.
+        let above = AccessibilityBounds(x: 100, y: -500, width: 400, height: 200)
+        XCTAssertEqual(MacScreenMapping.screen(for: above, screens: screens,
+                                               primaryHeight: 1080), 1)
+    }
+
+    func testMacWindowLedgerRevokesProviderBindingWhenCorrelationFails() {
+        let window = MacNativeWindow(id: 21, title: "App",
+            bounds: AccessibilityBounds(x: 0, y: 0, width: 100, height: 80))
+        var ledger = MacWindowBindingLedger()
+        ledger.refresh(native: [window], providerMatches: [21: true])
+        XCTAssertEqual(ledger.providerIds, [21])
+        ledger.refresh(native: [window], providerMatches: [21: false])
+        XCTAssertTrue(ledger.providerIds.isEmpty)
+    }
+
+    func testMacWindowLedgerDropsOldIdAndBindsNewIdOnReopen() {
+        let first = MacNativeWindow(id: 11, title: "App",
+            bounds: AccessibilityBounds(x: 0, y: 0, width: 100, height: 80))
+        let second = MacNativeWindow(id: 12, title: "App",
+            bounds: AccessibilityBounds(x: 0, y: 0, width: 100, height: 80))
+        var ledger = MacWindowBindingLedger()
+        ledger.refresh(native: [first], providerMatches: [11: true])
+        XCTAssertEqual(ledger.nativeIds, [11])
+        XCTAssertEqual(ledger.providerIds, [11])
+        ledger.refresh(native: [second], providerMatches: [12: false])
+        XCTAssertEqual(ledger.nativeIds, [12])
+        XCTAssertTrue(ledger.providerIds.isEmpty)
+    }
+
+    func testMacWindowFilterSkipsOtherOwnersLayersAndEmptyBounds() {
+        let infos: [[String: Any]] = [
+            [kCGWindowOwnerPID as String: 42, kCGWindowLayer as String: 0,
+             kCGWindowNumber as String: 7, kCGWindowName as String: "App",
+             kCGWindowBounds as String: ["X": 10, "Y": 20, "Width": 300, "Height": 200]],
+            [kCGWindowOwnerPID as String: 43, kCGWindowLayer as String: 0,
+             kCGWindowNumber as String: 8, kCGWindowName as String: "Other",
+             kCGWindowBounds as String: ["X": 10, "Y": 20, "Width": 300, "Height": 200]],
+            [kCGWindowOwnerPID as String: 42, kCGWindowLayer as String: 3,
+             kCGWindowNumber as String: 9, kCGWindowName as String: "Layer",
+             kCGWindowBounds as String: ["X": 10, "Y": 20, "Width": 300, "Height": 200]],
+            [kCGWindowOwnerPID as String: 42, kCGWindowLayer as String: 0,
+             kCGWindowNumber as String: 10, kCGWindowName as String: "Empty",
+             kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": 0, "Height": 0]],
+        ]
+        let windows = MacWindowFilter.filter(infos, pid: 42)
+        XCTAssertEqual(windows.map(\.id), [7])
+        XCTAssertEqual(windows.first?.title, "App")
     }
 
     func testSessionRespondsWhileInputWriterRemainsOpen() throws {

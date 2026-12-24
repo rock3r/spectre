@@ -650,15 +650,20 @@ private final class AccessibilityLineReader {
     }
 }
 
+private final class AccessibilitySessionState {
+    var pinned: AccessibilityProcessPin?
+    var windows: MacAppWindowCatalog?
+}
+
 public enum AccessibilitySessionCommand {
     public static func run(stdin: FileHandle = .standardInput, stdout: FileHandle = .standardOutput,
                            stderr: FileHandle = .standardError,
                            trusted: () -> Bool = { AXIsProcessTrusted() }) -> Int32 {
         let reader = AccessibilityLineReader(stdin)
-        var pinned: AccessibilityProcessPin?
+        let state = AccessibilitySessionState()
         while let line = reader.nextLine() {
             if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-            let response = handle(line: line, pinned: &pinned, trusted: trusted)
+            let response = handle(line: line, state: state, trusted: trusted)
             if let data = try? JSONSerialization.data(withJSONObject: response,
                                                        options: [.sortedKeys]) {
                 stdout.write(data)
@@ -666,11 +671,11 @@ public enum AccessibilitySessionCommand {
             }
             _ = stderr
         }
-        pinned?.close()
+        state.pinned?.close()
         return 0
     }
 
-    private static func handle(line: String, pinned: inout AccessibilityProcessPin?,
+    private static func handle(line: String, state: AccessibilitySessionState,
                                trusted: () -> Bool) -> [String: Any] {
         guard let data = line.data(using: .utf8),
               let raw = try? JSONSerialization.jsonObject(with: data),
@@ -682,15 +687,17 @@ public enum AccessibilitySessionCommand {
             return sessionError(id: id, code: "invalid-request", message: "op is required")
         }
         switch op {
-        case "pin": return pin(id: id, object: object, pinned: &pinned)
-        case "snapshot": return snapshot(id: id, object: object, pinned: pinned, trusted: trusted)
+        case "pin": return pin(id: id, object: object, state: state)
+        case "snapshot":
+            return snapshot(id: id, object: object, pinned: state.pinned, trusted: trusted)
+        case "windows": return windows(id: id, state: state)
         default:
             return sessionError(id: id, code: "invalid-request", message: "unknown op \(op)")
         }
     }
 
     private static func pin(id: Int64, object: [String: Any],
-                            pinned: inout AccessibilityProcessPin?) -> [String: Any] {
+                            state: AccessibilitySessionState) -> [String: Any] {
         guard let raw = (object["pid"] as? NSNumber)?.int64Value,
               raw > 0, raw <= Int64(Int32.max) else {
             return sessionError(id: id, code: "invalid-request",
@@ -698,8 +705,9 @@ public enum AccessibilitySessionCommand {
         }
         do {
             let next = try AccessibilityProcessPin(pid: pid_t(raw))
-            pinned?.close()
-            pinned = next
+            state.pinned?.close()
+            state.pinned = next
+            state.windows = MacAppWindowCatalog(pid: pid_t(raw))
             return ["id": id, "ok": true,
                     "pin": ["pid": raw, "startIdentity": next.startIdentity]]
         } catch let error as AccessibilitySessionError {
@@ -760,6 +768,47 @@ public enum AccessibilitySessionCommand {
             return sessionError(id: id, code: "unknown",
                                 message: "accessibility snapshot failed: \(error)")
         }
+    }
+
+    private static func windows(id: Int64, state: AccessibilitySessionState) -> [String: Any] {
+        guard let pin = state.pinned, let catalog = state.windows else {
+            return sessionError(id: id, code: "target-exited",
+                                message: "process must be pinned before listing windows")
+        }
+        guard pin.isAlive() else {
+            return sessionError(id: id, code: "target-exited",
+                                message: "pinned process \(pin.pid) exited or its pid was reused")
+        }
+        guard let native = catalog.refresh() else {
+            return sessionError(id: id, code: "unknown", message: "could not list windows")
+        }
+        let windows: [[String: Any]] = native.enumerated().map { index, window in
+            let (outer, content) = frameDicts(window)
+            var bindings = ["native-window"]
+            if catalog.hasProviderBinding(window.id) { bindings.append("provider-frame") }
+            return [
+                "index": index,
+                "nativeId": String(window.id),
+                "title": (window.title as Any?) ?? NSNull(),
+                "outerFrame": outer,
+                "contentFrame": content,
+                "scale": (window.scale() as Any?) ?? NSNull(),
+                "display": (window.displayName() as Any?) ?? NSNull(),
+                "boundsSpace": "screen",
+                "providerState": NSNull(),
+                "bindings": bindings,
+            ]
+        }
+        return ["id": id, "ok": true, "discovery": "complete", "windows": windows, "notes": []]
+    }
+
+    private static func frameDict(_ bounds: AccessibilityBounds) -> [String: Any] {
+        ["x": bounds.x, "y": bounds.y, "width": bounds.width, "height": bounds.height]
+    }
+
+    private static func frameDicts(_ window: MacNativeWindow) -> (Any, Any) {
+        let dict = frameDict(window.bounds)
+        return (dict, dict)
     }
 
     private static func encode(_ snapshot: AccessibilitySnapshot) -> Any? {
