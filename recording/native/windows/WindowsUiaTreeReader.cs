@@ -105,7 +105,7 @@ internal sealed class WindowsUiaTreeReader : IAccessibilityTreeReader
         }
         if (DeadlineReached(limits)) SetTimeout();
         return new(NullIfEmpty(element.Cached.AutomationId), role, NormalizeRole(role), NullIfEmpty(element.Cached.Name), patterns.Value,
-            element.Cached.IsEnabled, element.Cached.HasKeyboardFocus, element.Cached.IsKeyboardFocusable, patterns.IsChecked, patterns.IsExpanded, patterns.IsSelected, Rectangle(element.Cached.BoundingRectangle), children);
+            element.Cached.IsEnabled, element.Cached.HasKeyboardFocus, element.Cached.IsKeyboardFocusable, patterns.IsChecked, patterns.IsExpanded, patterns.IsSelected, Rectangle(element.Cached.BoundingRectangle), children, element);
     }
 
     private bool CanRead(int depth)
