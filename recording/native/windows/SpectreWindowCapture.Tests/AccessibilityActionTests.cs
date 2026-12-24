@@ -39,11 +39,25 @@ public sealed class AccessibilityActionTests
     [Fact]
     public void ExpandDoesNothingWhenAlreadyExpanded()
     {
-        var node = new FakeElement { IsExpanded = true };
+        var node = new FakeElement { Expansion = ExpandCollapseState.Expanded };
 
         Assert.Equal(AccessibilityActionOutcome.AlreadyDone, Run("expand", node));
         Assert.Empty(node.Sent);
         Assert.Equal(new("complete", "observed"), Run("collapse", node));
+    }
+
+    [Theory]
+    [InlineData("expand")]
+    [InlineData("collapse")]
+    public void PartiallyExpandedControlsStillAct(string action)
+    {
+        var node = new FakeElement { Expansion = ExpandCollapseState.PartiallyExpanded };
+
+        Assert.Equal("not-observed", Run(action, new FakeElement
+        {
+            Expansion = ExpandCollapseState.PartiallyExpanded, IgnoresExpansion = true,
+        }).Effect);
+        Assert.Equal(new("complete", "observed"), Run(action, node));
     }
 
     [Fact]
@@ -147,16 +161,17 @@ public sealed class AccessibilityActionTests
         public Action OnRead { get; set; } = () => { };
         public bool IsEnabled { get { OnRead(); return enabled; } set => enabled = value; }
         public bool CanInvoke { get; set; }
+        public bool IgnoresExpansion { get; set; }
         public bool CanScrollIntoView { get; set; }
         public bool CanFocus { get; set; }
         public bool HasFocus { get; set; }
         public string? ToggleState { get; set; }
-        public bool? IsExpanded { get; set; }
+        public ExpandCollapseState? Expansion { get; set; }
         public string? EditableText { get; set; }
         public AccessibilityRange? EditableRange { get; set; }
         public void Invoke() => Send("invoke");
         public void Toggle() => Send("toggle");
-        public void SetExpanded(bool expanded) { Send("expanded"); IsExpanded = expanded; }
+        public void SetExpanded(bool expanded) { Send("expanded"); if (!IgnoresExpansion) Expansion = expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed; }
         public void SetText(string text) { Send("text"); EditableText = text; }
         public void SetRange(double value) { Send("range"); EditableRange = EditableRange!.Value with { Value = value }; }
         public void ScrollIntoView() => Send("scroll");

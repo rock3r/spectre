@@ -26,7 +26,8 @@ internal interface IAccessibilityActionElement
     bool CanFocus { get; }
     bool HasFocus { get; }
     string? ToggleState { get; }
-    bool? IsExpanded { get; }
+    /// <summary>Partially expanded is neither expanded nor collapsed.</summary>
+    ExpandCollapseState? Expansion { get; }
     string? EditableText { get; }
     AccessibilityRange? EditableRange { get; }
     void Invoke();
@@ -97,10 +98,11 @@ internal static class AccessibilityActionRunner
                 if (element.ToggleState is not { } before) return AccessibilityActionOutcome.Refused;
                 return submit(element.Toggle, () => element.ToggleState is { } after ? after != before : null);
             case "expand" or "collapse":
-                var wanted = action == "expand";
-                if (element.IsExpanded is not { } expanded) return AccessibilityActionOutcome.Refused;
-                if (expanded == wanted) return AccessibilityActionOutcome.AlreadyDone;
-                return submit(() => element.SetExpanded(wanted), () => element.IsExpanded is { } now ? now == wanted : null);
+                var wanted = action == "expand" ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed;
+                if (element.Expansion is not { } current) return AccessibilityActionOutcome.Refused;
+                if (current == wanted) return AccessibilityActionOutcome.AlreadyDone;
+                return submit(() => element.SetExpanded(action == "expand"),
+                    () => element.Expansion is { } now ? now == wanted : null);
             case "increment" or "decrement":
                 return Step(element, action == "increment", submit);
             case "set-value":
@@ -172,12 +174,9 @@ internal sealed class UiaActionElement(AutomationElement element) : IAccessibili
     public bool HasFocus => element.Current.HasKeyboardFocus;
     public string? ToggleState => Pattern<TogglePattern>(TogglePattern.Pattern)?.Current.ToggleState.ToString();
 
-    public bool? IsExpanded => Pattern<ExpandCollapsePattern>(ExpandCollapsePattern.Pattern)?.Current.ExpandCollapseState switch
-    {
-        ExpandCollapseState.Expanded => true,
-        ExpandCollapseState.Collapsed or ExpandCollapseState.PartiallyExpanded => false,
-        _ => null,
-    };
+    public ExpandCollapseState? Expansion =>
+        Pattern<ExpandCollapsePattern>(ExpandCollapsePattern.Pattern)?.Current.ExpandCollapseState is { } state &&
+        state != ExpandCollapseState.LeafNode ? state : null;
 
     public string? EditableText =>
         Pattern<ValuePattern>(ValuePattern.Pattern) is { Current: { IsReadOnly: false } current } ? current.Value ?? "" : null;
