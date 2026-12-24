@@ -108,8 +108,9 @@ class BoundedAttachOperationTest {
         )
     }
 
+    // Only a hung helper reaches this limit. A busy Windows runner can take seconds to start a JVM.
     private fun run(mode: String, value: String) =
-        BoundedAttachOperation.run(command(mode, value), 5_000, { true })
+        BoundedAttachOperation.run(command(mode, value), 30_000, { true })
 
     private fun fresh(label: String): Path =
         Files.createTempFile("spectre-$label-", ".marker").also(Files::deleteIfExists)
