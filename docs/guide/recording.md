@@ -450,11 +450,11 @@ Install the helper and system dependencies for the host platform.
   recordings fail, or produce black frames, even when Screen Recording TCC is already
   granted.
 
-macOS attributes Screen Recording for the capture helper to the **helper app bundle**
-when preflight/capture run the nested executable under
-`SpectreCaptureHelper.app/Contents/MacOS/`. Settings should show **Spectre Capture Helper**
-with the Spectre icon. Use `spectre permissions check` / `spectre permissions request`
-to verify or re-trigger the grant (agents cannot click TCC prompts).
+macOS checks permissions against the program that started a process, such as a terminal, an IDE or
+`sshd`. If that program has Screen Recording, the helper uses its permission. If not, the helper
+starts itself again as its own app, so that a grant to **Spectre Capture Helper** applies. Settings
+should show **Spectre Capture Helper** with the Spectre icon. Use `spectre permissions check` /
+`spectre permissions request` to verify or re-trigger the grant (agents cannot click TCC prompts).
 
 If Settings shows a grant only for Terminal, IntelliJ, or java, check for an
 older helper build or an override path. Upgrade Spectre and unset
