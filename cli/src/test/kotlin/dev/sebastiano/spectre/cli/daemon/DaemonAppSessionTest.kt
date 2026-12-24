@@ -233,6 +233,34 @@ class DaemonAppSessionTest {
     }
 
     @Test
+    fun `capture refuses a unique title and frame match and writes no files`() {
+        val fixture = fixture()
+        val opened =
+            assertIs<DaemonResponse.Opened>(
+                fixture.registry.handle(DaemonRequest.Open(44, window = "title:Fixture"))
+            )
+        val outDir = java.nio.file.Files.createTempDirectory("app-capture-")
+        try {
+            for (source in DaemonCaptureSource.entries) {
+                val error =
+                    assertIs<DaemonResponse.Error>(
+                        fixture.registry.handle(
+                            DaemonRequest.Capture(
+                                opened.sessionId,
+                                outDir = outDir.toString(),
+                                source = source,
+                            )
+                        )
+                    )
+                assertEquals(AppSessionErrorCode.UnsupportedForBinding.wireName, error.category)
+            }
+            assertEquals(emptyList(), outDir.toFile().list().orEmpty().toList())
+        } finally {
+            outDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `detach cancels a stuck app session tree read and does not block`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

@@ -725,7 +725,17 @@ internal class AppSessionAutomator(
             )
     }
 
-    override fun capture(windowIndex: Int): AtomicCaptureResult = unsupported("capture")
+    /**
+     * No backend can prove that a still and a tree belong to the same window instance (#695), so
+     * this never falls back to pairing them by title or frame.
+     */
+    override fun capture(windowIndex: Int): AtomicCaptureResult =
+        throw AppSessionException(
+            AppSessionErrorCode.UnsupportedForBinding,
+            "capture needs a window still and an accessibility tree that are proven to come from " +
+                "the same window, and no platform can prove that yet. Use screenshot and tree " +
+                "as separate commands.",
+        )
 
     override fun startRecording(
         outputPath: String?,

@@ -220,8 +220,9 @@ internal sealed class WindowsAppWindowCatalog : IDisposable
             var bindings = new List<string> { "native-window" };
             if (provider is not null)
             {
+                // Never "joined": after the HWND is destroyed and reused, calls on a retained UIA
+                // element succeed again and describe the new window (measured, #695).
                 bindings.Add("provider-frame");
-                bindings.Add("joined");
             }
             var dpi = GetDpiForWindow(candidate.Handle);
             published.Add(candidate.Handle);
