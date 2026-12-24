@@ -13,6 +13,7 @@ import dev.sebastiano.spectre.core.ComposeAutomator
 import dev.sebastiano.spectre.core.WindowScreenshotResult
 import java.awt.Dimension
 import java.awt.Point
+import java.awt.Robot
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
@@ -46,6 +47,7 @@ private fun runSmoke() {
     val windows = openWindows()
     try {
         Thread.sleep(WINDOW_SETTLE_MS)
+        if (isLinux) awaitPainted(windows)
         val automator = ComposeAutomator.inProcess()
         automator.refreshWindows()
         val ownerIndex = automator.windows.indexOfFirst { it.window === windows.owner }
@@ -100,6 +102,36 @@ private fun runSmoke() {
     }
 }
 
+/**
+ * A slow runner can map the windows well before Compose draws into them, and a still taken then is
+ * black. This reads the screen, not the capture under test, so a black capture of a painted window
+ * still fails the smoke.
+ */
+private fun awaitPainted(windows: SmokeWindows) {
+    val robot = Robot()
+    val expected =
+        listOf(ownerOnlyPoint(windows) to OWNER_COLOR, dialogCenter(windows) to DIALOG_COLOR)
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PAINT_TIMEOUT_SECONDS)
+    while (true) {
+        val unpainted = expected.filter { (point, color) ->
+            colorDistance(robot.getPixelColor(point.x, point.y), color) > COLOR_DISTANCE_TOLERANCE
+        }
+        if (unpainted.isEmpty()) return
+        check(System.nanoTime() < deadline) {
+            "The windows were not painted on screen in $PAINT_TIMEOUT_SECONDS s: " +
+                unpainted.joinToString { (point, color) ->
+                    "expected $color at $point, got ${robot.getPixelColor(point.x, point.y)}"
+                }
+        }
+        Thread.sleep(PAINT_POLL_MS)
+    }
+}
+
+private fun colorDistance(actual: java.awt.Color, expected: java.awt.Color): Int =
+    kotlin.math.abs(actual.red - expected.red) +
+        kotlin.math.abs(actual.green - expected.green) +
+        kotlin.math.abs(actual.blue - expected.blue)
+
 private fun assertColor(
     composite: dev.sebastiano.spectre.core.CompositedWindowImage,
     screenPoint: Point,
@@ -109,10 +141,7 @@ private fun assertColor(
     val x = ((screenPoint.x - composite.boundsOnScreen.x) * composite.densityScale).roundToInt()
     val y = ((screenPoint.y - composite.boundsOnScreen.y) * composite.densityScale).roundToInt()
     val actual = java.awt.Color(composite.image.getRGB(x, y), true)
-    val distance =
-        kotlin.math.abs(actual.red - expected.red) +
-            kotlin.math.abs(actual.green - expected.green) +
-            kotlin.math.abs(actual.blue - expected.blue)
+    val distance = colorDistance(actual, expected)
     check(distance <= COLOR_DISTANCE_TOLERANCE) {
         "$label expected $expected at $screenPoint, got $actual (distance=$distance)"
     }
@@ -179,4 +208,7 @@ private const val OWNER_SAMPLE_X = 80
 private const val OWNER_SAMPLE_Y = 100
 private const val COLOR_DISTANCE_TOLERANCE = 30
 private const val WINDOW_SETTLE_MS = 1_000L
+private const val PAINT_TIMEOUT_SECONDS = 20L
+private const val PAINT_POLL_MS = 50L
+private val isLinux = System.getProperty("os.name").startsWith("Linux")
 private const val WINDOW_READY_TIMEOUT_SECONDS = 10L
