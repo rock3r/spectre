@@ -11,14 +11,18 @@ internal static class WindowCloseMonitor
     internal static readonly TimeSpan StopGrace = TimeSpan.FromMilliseconds(500);
 
     public static async Task RunAsync(
-        Func<bool> windowClosed, CancellationTokenSource abort, CancellationToken stopRequested, CancellationToken finished)
+        Func<bool> windowClosed, CancellationTokenSource abort, CancellationToken stopRequested, CancellationToken finished,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
+        delay ??= Task.Delay;
         using var done = CancellationTokenSource.CreateLinkedTokenSource(stopRequested, finished);
         try
         {
             while (!windowClosed())
-                await Task.Delay(PollInterval, done.Token);
-            await Task.Delay(StopGrace, done.Token);
+                await delay(PollInterval, done.Token);
+            await delay(StopGrace, done.Token);
+            // On a stalled machine the stop request can arrive while this continuation is queued.
+            done.Token.ThrowIfCancellationRequested();
             abort.Cancel();
         }
         catch (OperationCanceledException) when (done.IsCancellationRequested) { }
