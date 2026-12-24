@@ -263,12 +263,13 @@ internal sealed record Options(
         var style = isHex
             ? System.Globalization.NumberStyles.AllowHexSpecifier
             : System.Globalization.NumberStyles.Integer;
-        if (!ulong.TryParse(text, style, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ||
-            parsed == 0 || parsed > long.MaxValue)
+        // Signed: UI Automation and the JVM report a handle with its top bit set as a negative number.
+        if (!long.TryParse(text, style, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ||
+            parsed == 0)
         {
             throw new ArgumentException($"{flag} must be a non-zero 64-bit window handle.");
         }
-        return (long)parsed;
+        return parsed;
     }
 
     private static string ReadValue(string[] args, ref int index, string name)

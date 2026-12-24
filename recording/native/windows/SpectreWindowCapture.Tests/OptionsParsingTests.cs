@@ -235,6 +235,8 @@ public sealed class OptionsParsingTests
     [Theory]
     [InlineData("4711", 4711L)]
     [InlineData("0x1A2B", 0x1A2BL)]
+    [InlineData("-2147481234", -2147481234L)]
+    [InlineData("0xFFFFFFFF8000096E", -2147481234L)]
     public void ParseAcceptsWindowIdOnItsOwn(string value, long expected)
     {
         var options = Options.Parse([
