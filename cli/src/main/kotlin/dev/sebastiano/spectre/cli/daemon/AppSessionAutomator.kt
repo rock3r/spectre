@@ -5,6 +5,7 @@ import dev.sebastiano.spectre.agent.ExperimentalSpectreAgentApi
 import dev.sebastiano.spectre.agent.transport.NodeSnapshotDto
 import dev.sebastiano.spectre.agent.transport.WindowIdentityDto
 import dev.sebastiano.spectre.agent.transport.WindowSummaryDto
+import dev.sebastiano.spectre.core.app.ActionOutcome
 import dev.sebastiano.spectre.core.app.AppNodeSelector
 import dev.sebastiano.spectre.core.app.AppNodeSelectorTarget
 import dev.sebastiano.spectre.core.app.AppSessionErrorCode
@@ -160,6 +161,62 @@ internal class AppSessionAutomator(
                 snapshotId = snapshotId,
                 nodeKey = nodeKey,
             )
+        )
+
+    sealed interface ActResult {
+        data class Outcome(val outcome: ActionOutcome) : ActResult
+
+        data class Error(val response: DaemonResponse) : ActResult
+    }
+
+    fun act(request: DaemonRequest.Act): ActResult {
+        if (closed.get()) return ActResult.Error(detachedError())
+        val decoded =
+            try {
+                AppSnapshotRefCodec.decode(request.ref)
+            } catch (exception: IllegalArgumentException) {
+                return ActResult.Error(staleRef("invalid snapshot ref: ${exception.message}"))
+            }
+        if (decoded.sessionId != sessionId) {
+            return ActResult.Error(staleRef("snapshot ref belongs to another session"))
+        }
+        return try {
+            ActResult.Outcome(
+                backend.act(
+                    snapshotId = decoded.snapshotId,
+                    nodeKey = decoded.nodeKey,
+                    action = request.action,
+                    value = request.value,
+                    timeoutMs = request.timeoutMs,
+                )
+            )
+        } catch (exception: AppSessionException) {
+            ActResult.Error(appSessionError(exception))
+        } catch (exception: AppSessionBackendException) {
+            ActResult.Error(
+                DaemonResponse.Error(
+                    DaemonErrorCode.OperationFailed,
+                    "${exception.wireCode}: ${exception.message}",
+                    category = exception.wireCode,
+                )
+            )
+        } catch (exception: IOException) {
+            if (closed.get()) ActResult.Error(detachedError())
+            else
+                ActResult.Error(
+                    DaemonResponse.Error(
+                        DaemonErrorCode.OperationFailed,
+                        exception.message ?: "app session action failed",
+                    )
+                )
+        }
+    }
+
+    private fun staleRef(message: String): DaemonResponse.Error =
+        DaemonResponse.Error(
+            DaemonErrorCode.OperationFailed,
+            message,
+            category = AppSessionErrorCode.StaleRef.wireName,
         )
 
     sealed interface FindResult {

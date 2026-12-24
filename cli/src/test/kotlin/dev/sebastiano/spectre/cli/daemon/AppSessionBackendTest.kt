@@ -1,5 +1,10 @@
 package dev.sebastiano.spectre.cli.daemon
 
+import dev.sebastiano.spectre.core.app.ActionEffect
+import dev.sebastiano.spectre.core.app.ActionSideEffect
+import dev.sebastiano.spectre.core.app.ActionSubmission
+import dev.sebastiano.spectre.core.app.AppSessionErrorCode
+import dev.sebastiano.spectre.core.app.AppSessionException
 import dev.sebastiano.spectre.core.app.PinnedProcess
 import java.nio.file.Path
 import kotlin.test.Test
@@ -116,6 +121,85 @@ class AppSessionBackendTest {
             )
         assertFailsWith<java.io.IOException> { backend.pin(1) }
         backend.close()
+    }
+
+    @Test
+    fun `helper session act covers outcomes and side effects`() {
+        val backend = backend("session")
+        try {
+            // Start the fixture JVM first, so its startup does not count against act timeouts.
+            backend.pin(123)
+            val press = backend.act(1, "w0/opener", "press", null, 1_000)
+            assertEquals(ActionSubmission.Complete, press.submission)
+            assertEquals(ActionEffect.NotChecked, press.effect)
+
+            val toggle = backend.act(1, "w0/newsletter", "toggle", null, 1_000)
+            assertEquals(ActionSubmission.Complete, toggle.submission)
+            assertEquals(ActionEffect.Observed, toggle.effect)
+
+            val none = backend.act(1, "w0/none", "press", null, 1_000)
+            assertEquals(ActionSubmission.None, none.submission)
+            assertEquals(ActionEffect.NotChecked, none.effect)
+
+            val partial = backend.act(1, "w0/partial", "toggle", null, 1_000)
+            assertEquals(ActionSubmission.Partial, partial.submission)
+            assertEquals(ActionEffect.NotObserved, partial.effect)
+
+            val sided = backend.act(1, "w0/side-effects", "toggle", null, 1_000)
+            assertEquals(
+                listOf(
+                    ActionSideEffect.Activation,
+                    ActionSideEffect.FocusChange,
+                    ActionSideEffect.CleanupFailed("cleanup broke"),
+                ),
+                sided.sideEffects,
+            )
+        } finally {
+            backend.close()
+        }
+    }
+
+    @Test
+    fun `helper crash or stuck action reports unknown submission without retrying`() {
+        val crashing = backend("session")
+        try {
+            val pinned = crashing.pin(123)
+            assertEquals(PinnedProcess(123, "start-123"), pinned)
+            val outcome = crashing.act(1, "w0/unknown-crash", "press", null, 1_000)
+            assertEquals(ActionSubmission.Unknown, outcome.submission)
+            assertEquals(ActionEffect.NotChecked, outcome.effect)
+        } finally {
+            crashing.close()
+        }
+        val stuck = backend("session")
+        val elapsed = measureTime {
+            val outcome = stuck.act(1, "w0/stuck", "press", null, 50)
+            assertEquals(ActionSubmission.Unknown, outcome.submission)
+            assertEquals(ActionEffect.NotChecked, outcome.effect)
+        }
+        assertTrue(elapsed < 3.seconds, "stuck action took $elapsed")
+        stuck.close()
+    }
+
+    @Test
+    fun `helper stale ref and stale node keep their structured codes`() {
+        val backend = backend("session")
+        try {
+            // Start the fixture JVM first, so its startup does not count against act timeouts.
+            backend.pin(123)
+            val staleRef =
+                assertFailsWith<AppSessionException> {
+                    backend.act(1, "w0/stale-ref", "press", null, 1_000)
+                }
+            assertEquals(AppSessionErrorCode.StaleRef, staleRef.code)
+            val staleNode =
+                assertFailsWith<AppSessionException> {
+                    backend.act(1, "w0/stale-node", "press", null, 1_000)
+                }
+            assertEquals(AppSessionErrorCode.StaleNode, staleNode.code)
+        } finally {
+            backend.close()
+        }
     }
 
     private fun backend(mode: String) =

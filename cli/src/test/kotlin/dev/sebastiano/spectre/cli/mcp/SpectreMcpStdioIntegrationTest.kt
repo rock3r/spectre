@@ -109,6 +109,7 @@ class SpectreMcpStdioIntegrationTest {
                 assertEquals(
                     setOf(
                         "attach",
+                        "act",
                         "accessibility_tree",
                         "capture",
                         "click",

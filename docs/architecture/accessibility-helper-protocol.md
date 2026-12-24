@@ -300,3 +300,14 @@ process, seeded from a per-process epoch). Each helper keeps the last four snaps
 detach and a helper restart make an old reference stale (`stale-ref`). Toolkit element identity can
 be reused for a new element, so Spectre reports a defunct retained element as `stale-node` and does
 not attempt cross-snapshot stale detection here (#675 owns that).
+
+### Actions (`act`)
+
+`{"id":4,"op":"act","snapshotId":..., "nodeKey":"w0/opener","action":"toggle","value":null,"timeoutMs":750}`
+runs one platform accessibility action on the retained live element. The helper returns
+`{"id":4,"ok":true,"outcome":{"submission":"none|complete|partial|unknown","effect":"observed|not-observed|not-checked","sideEffects":[{"kind":"activation|focus-change|cleanup-failed","detail":null}]}}`.
+A missing or evicted snapshot returns `stale-ref`; a defunct element returns `stale-node`. A helper
+crash or a call still running at its deadline is reported by the daemon as submission `unknown`,
+never `none`; Spectre never retries an action by itself. `act` checks a postcondition only where the
+epic defines one, on a fresh read of the same live node. A provider may reuse an identity for a new
+element; Spectre reports that limit and cross-snapshot stale detection belongs to #675.

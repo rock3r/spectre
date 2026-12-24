@@ -79,21 +79,16 @@ internal constructor(
      * detach teardown (#413) run **outside** the registry monitor so sibling-session ops stay
      * responsive.
      */
-    public fun handle(request: DaemonRequest): DaemonResponse =
-        when (request) {
+    public fun handle(request: DaemonRequest): DaemonResponse {
+        appSessions.handleAppOnly(request)?.let {
+            return it
+        }
+        return when (request) {
             is DaemonRequest.WaitForNode,
             is DaemonRequest.WaitUntilGone,
             is DaemonRequest.WaitForVisualIdle,
             is DaemonRequest.WaitForReloadSettled -> handleWaitOutsideLock(request)
             is DaemonRequest.Attach -> attach(request.targetPid)
-            is DaemonRequest.Open -> appSessions.open(request)
-            is DaemonRequest.FindAppNode ->
-                appSessions.findNodes(request)
-                    ?: DaemonResponse.Error(
-                        DaemonErrorCode.UnsupportedForSession,
-                        "findAppNode is only available for app sessions",
-                        category = AppSessionErrorCode.UnsupportedForSession.wireName,
-                    )
             is DaemonRequest.AccessibilityTree ->
                 appSessions.accessibilityTree(request) ?: attachedAccessibility.handle(request)
             is DaemonRequest.Capture -> handleCapture(request)
@@ -109,6 +104,7 @@ internal constructor(
             }
             else -> handleSynchronized(request)
         }
+    }
 
     @Synchronized
     private fun handleSynchronized(request: DaemonRequest): DaemonResponse =
@@ -143,6 +139,7 @@ internal constructor(
             is DaemonRequest.Open -> error("open must use handleOpen() outside the monitor")
             is DaemonRequest.FindAppNode ->
                 error("find app node must use appSessions.findNodes() outside the monitor")
+            is DaemonRequest.Act -> error("act must use appSessions.act() outside the monitor")
             is DaemonRequest.Detach -> error("detach must use handleDetachOutsideLock")
             DaemonRequest.ListSessions ->
                 DaemonResponse.Sessions(

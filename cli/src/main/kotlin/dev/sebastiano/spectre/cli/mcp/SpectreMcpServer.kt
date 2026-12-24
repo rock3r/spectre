@@ -67,6 +67,7 @@ public object SpectreMcpServer {
         registerAccessibilityTool(server, request)
         registerSessionTools(server, request)
         registerFindTool(server, request)
+        registerActTool(server, request)
         registerRecordingTools(server, request)
     }
 

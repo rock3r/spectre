@@ -12,7 +12,7 @@ import kotlinx.serialization.cbor.Cbor
 /** Shared client/daemon wire protocol metadata for Spectre's agent-facing entrypoints. */
 @OptIn(ExperimentalSerializationApi::class)
 public object DaemonProtocol {
-    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 19)
+    public val CurrentVersion: DaemonProtocolVersion = DaemonProtocolVersion(major = 1, minor = 20)
 
     public val cbor: Cbor = Cbor {
         ignoreUnknownKeys = true
@@ -63,10 +63,12 @@ public object DaemonProtocol {
         recordingOrCaptureVersion(request)?.let {
             return it
         }
+        appSessionVersion(request)?.let {
+            return it
+        }
         return when (request) {
             is DaemonRequest.Hello,
             is DaemonRequest.AccessibilityTree -> versionFor(MINIMUM_PROTOCOL_MINOR)
-            is DaemonRequest.Open -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
             is DaemonRequest.Attach,
             is DaemonRequest.Detach,
             DaemonRequest.ListSessions,
@@ -89,15 +91,23 @@ public object DaemonProtocol {
             is DaemonRequest.FindByText,
             is DaemonRequest.FindByContentDescription,
             is DaemonRequest.FindByRole -> versionFor(SELECTOR_PARITY_INTRODUCED_MINOR)
-            is DaemonRequest.FindAppNode -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
             is DaemonRequest.ListJvmProcesses -> versionFor(LIST_JVM_PROCESSES_INTRODUCED_MINOR)
             is DaemonRequest.StartRecording,
             is DaemonRequest.StopRecording,
             is DaemonRequest.RecordingStatus,
             is DaemonRequest.Capture,
             is DaemonRequest.Screenshot -> error("handled by recordingOrCaptureVersion")
+            else -> error("handled by appSessionVersion")
         }
     }
+
+    private fun appSessionVersion(request: DaemonRequest): DaemonProtocolVersion? =
+        when (request) {
+            is DaemonRequest.Open -> versionFor(APP_SESSIONS_INTRODUCED_MINOR)
+            is DaemonRequest.FindAppNode,
+            is DaemonRequest.Act -> versionFor(APP_SELECTORS_INTRODUCED_MINOR)
+            else -> null
+        }
 
     private fun recordingOrCaptureVersion(request: DaemonRequest): DaemonProtocolVersion? =
         when (request) {
@@ -216,6 +226,8 @@ public object DaemonProtocol {
     private const val ACCESSIBILITY_ENABLE_INTRODUCED_MINOR: Int = 18
     /** App sessions over the OS accessibility tree (#683). */
     private const val APP_SESSIONS_INTRODUCED_MINOR: Int = 19
+    /** App-session selectors, snapshot refs and `act` (#687/#688). */
+    private const val APP_SELECTORS_INTRODUCED_MINOR: Int = 20
 }
 
 @Serializable public data class DaemonProtocolVersion(public val major: Int, public val minor: Int)
@@ -312,6 +324,16 @@ public sealed interface DaemonRequest {
         public val maximumNodeCount: Int = 10_000,
         public val timeoutMs: Long = 750,
         public val allowAccessibilityEnable: Boolean = false,
+    ) : SessionRequest
+
+    @Serializable
+    @SerialName("act")
+    public data class Act(
+        public override val sessionId: String,
+        public val ref: String,
+        public val action: String,
+        public val value: String? = null,
+        public val timeoutMs: Long = 750,
     ) : SessionRequest
 
     @Serializable
@@ -614,6 +636,22 @@ public sealed interface DaemonResponse {
         public val sessionId: String,
         public val nodes: List<AccessibilityNode>,
     ) : DaemonResponse
+
+    @Serializable
+    @SerialName("acted")
+    public data class Acted(
+        public val sessionId: String,
+        public val mechanism: String = "accessibility-action",
+        public val submission: String,
+        public val effect: String,
+        public val sideEffects: List<ActionSideEffectResult> = emptyList(),
+    ) : DaemonResponse
+
+    @Serializable
+    public data class ActionSideEffectResult(
+        public val kind: String,
+        public val detail: String? = null,
+    )
 
     @Serializable
     @SerialName("completed")

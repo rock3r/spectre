@@ -1,6 +1,7 @@
 package dev.sebastiano.spectre.cli.mcp
 
 import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshot
+import dev.sebastiano.spectre.cli.daemon.AccessibilitySnapshotResponse
 import dev.sebastiano.spectre.cli.daemon.AppWindowDiscovery
 import dev.sebastiano.spectre.cli.daemon.AppWindowSummary
 import dev.sebastiano.spectre.cli.daemon.DaemonRequest
@@ -150,6 +151,98 @@ class AppSessionMcpTest {
             ),
             seen,
         )
+    }
+
+    @Test
+    fun `find then act round trip works through MCP`() = runBlocking {
+        val backend =
+            dev.sebastiano.spectre.cli.daemon.FakeAppSessionBackend(
+                snapshotAction = { _, _, _, _, _ ->
+                    AccessibilitySnapshotResponse.Success(
+                        AccessibilitySnapshot(
+                            2,
+                            "os-accessibility",
+                            "now",
+                            listOf(
+                                dev.sebastiano.spectre.cli.daemon.AccessibilityWindow(
+                                    "w0",
+                                    "Fixture",
+                                    dev.sebastiano.spectre.cli.daemon.AccessibilityRect(
+                                        0,
+                                        0,
+                                        100,
+                                        100,
+                                    ),
+                                    dev.sebastiano.spectre.cli.daemon.BoundsSpace.Screen,
+                                )
+                            ),
+                            listOf(
+                                dev.sebastiano.spectre.cli.daemon.AccessibilityNode(
+                                    "w0/opener",
+                                    null,
+                                    "opener",
+                                    "AXButton",
+                                    "button",
+                                    "Open",
+                                    listOf("enabled"),
+                                    null,
+                                    dev.sebastiano.spectre.cli.daemon.AccessibilityRect(
+                                        0,
+                                        0,
+                                        10,
+                                        10,
+                                    ),
+                                    true,
+                                )
+                            ),
+                        )
+                    )
+                }
+            )
+        val registry =
+            dev.sebastiano.spectre.cli.daemon.DaemonSessionRegistry(
+                hotReloadSessionFactory = { null },
+                attachAutomator = {
+                    dev.sebastiano.spectre.cli.daemon.TestDaemonSessionAutomator()
+                },
+                appSessionBackendFactory = { backend },
+            )
+        val server = SpectreMcpServer.create(registry::handle)
+
+        val opened = invokeTool(server, "open", buildJsonObject { put("pid", 44) })
+        assertTrue(opened.isError != true, opened.toString())
+        val found =
+            invokeTool(
+                server,
+                "find",
+                buildJsonObject {
+                    put("session_id", "app-44-1")
+                    put("id", "opener")
+                },
+            )
+        assertTrue(found.isError != true, found.toString())
+        val foundBody =
+            Json.parseToJsonElement((found.content.single() as TextContent).text).jsonObject
+        val node =
+            (foundBody.getValue("nodes") as kotlinx.serialization.json.JsonArray)[0]
+                as kotlinx.serialization.json.JsonObject
+        val ref = node.getValue("ref").jsonPrimitive.content
+
+        val acted =
+            invokeTool(
+                server,
+                "act",
+                buildJsonObject {
+                    put("session_id", "app-44-1")
+                    put("ref", ref)
+                    put("action", "press")
+                },
+            )
+        assertTrue(acted.isError != true, acted.toString())
+        val actedBody =
+            Json.parseToJsonElement((acted.content.single() as TextContent).text).jsonObject
+        assertEquals("accessibility-action", actedBody.getValue("mechanism").jsonPrimitive.content)
+        assertEquals("complete", actedBody.getValue("submission").jsonPrimitive.content)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package dev.sebastiano.spectre.cli.daemon
 
+import dev.sebastiano.spectre.core.app.AppSessionErrorCode
 import dev.sebastiano.spectre.core.app.AppSessionException
 import dev.sebastiano.spectre.core.app.PinnedProcess
 import java.io.IOException
@@ -17,6 +18,22 @@ internal class AppSessionOperations(
         synchronized(lock) {
             sessionId != null && sessionsById[sessionId]?.automator is AppSessionAutomator
         }
+
+    /** Handles requests that only app sessions support; null means another handler owns it. */
+    fun handleAppOnly(request: DaemonRequest): DaemonResponse? =
+        when (request) {
+            is DaemonRequest.Open -> open(request)
+            is DaemonRequest.FindAppNode -> findNodes(request) ?: appSessionOnly("findAppNode")
+            is DaemonRequest.Act -> act(request) ?: appSessionOnly("act")
+            else -> null
+        }
+
+    private fun appSessionOnly(operation: String): DaemonResponse.Error =
+        DaemonResponse.Error(
+            DaemonErrorCode.UnsupportedForSession,
+            "$operation is only available for app sessions",
+            category = AppSessionErrorCode.UnsupportedForSession.wireName,
+        )
 
     fun open(request: DaemonRequest.Open): DaemonResponse {
         if (request.pid <= 0) {
@@ -114,6 +131,51 @@ internal class AppSessionOperations(
             DaemonResponse.Error(
                 DaemonErrorCode.OperationFailed,
                 exception.message ?: "app session find failed",
+            )
+        }
+    }
+
+    fun act(request: DaemonRequest.Act): DaemonResponse? {
+        val session = synchronized(lock) { sessionsById[request.sessionId] } ?: return null
+        val automator = session.automator as? AppSessionAutomator ?: return null
+        return try {
+            when (val result = automator.act(request)) {
+                is AppSessionAutomator.ActResult.Outcome -> {
+                    val outcome = result.outcome
+                    DaemonResponse.Acted(
+                        sessionId = request.sessionId,
+                        submission = outcome.submission.wireName,
+                        effect = outcome.effect.wireName,
+                        sideEffects =
+                            outcome.sideEffects.map { effect ->
+                                when (effect) {
+                                    dev.sebastiano.spectre.core.app.ActionSideEffect.Activation ->
+                                        DaemonResponse.ActionSideEffectResult("activation")
+                                    dev.sebastiano.spectre.core.app.ActionSideEffect.FocusChange ->
+                                        DaemonResponse.ActionSideEffectResult("focus-change")
+                                    is dev.sebastiano.spectre.core.app.ActionSideEffect.CleanupFailed ->
+                                        DaemonResponse.ActionSideEffectResult(
+                                            "cleanup-failed",
+                                            effect.detail,
+                                        )
+                                }
+                            },
+                    )
+                }
+                is AppSessionAutomator.ActResult.Error -> result.response
+            }
+        } catch (exception: AppSessionException) {
+            appSessionError(exception)
+        } catch (exception: AppSessionBackendException) {
+            DaemonResponse.Error(
+                DaemonErrorCode.OperationFailed,
+                "${exception.wireCode}: ${exception.message}",
+                category = exception.wireCode,
+            )
+        } catch (exception: IOException) {
+            DaemonResponse.Error(
+                DaemonErrorCode.OperationFailed,
+                exception.message ?: "app session act failed",
             )
         }
     }
