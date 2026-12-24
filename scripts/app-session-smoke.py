@@ -87,7 +87,8 @@ def png_size(path: Path) -> tuple[int, int]:
 
 
 def drive(cli: Cli, fixture: str, directory: Path) -> None:
-    session = cli.json("launch", "--app", "--require-tree", "--", fixture)["sessionId"]
+    launched = cli.json("launch", "--app", "--require-tree", "--", fixture)
+    session = launched["sessionId"]
     try:
         titles = [window["title"] for window in cli.json("windows", session)["windows"]]
         check(titles == [TITLE], f"unexpected windows {titles}")
@@ -121,9 +122,10 @@ def drive(cli: Cli, fixture: str, directory: Path) -> None:
         check(b"moov" in video.read_bytes(), "the recording has no movie index")
     finally:
         cli.run("detach", session)
-    # Detach also stops an app that Spectre started.
+    # Detach also stops an app that Spectre started. The caller's own fixture has the same title and
+    # may still run, so this looks for the process.
     deadline = time.monotonic() + 10
-    while TITLE in cli.run("ps", "--apps"):
+    while launched["pid"] in [app["pid"] for app in cli.json("ps", "--apps")["apps"]]:
         check(time.monotonic() < deadline, "the launched app still runs after detach")
         time.sleep(0.2)
 
