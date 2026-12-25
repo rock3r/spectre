@@ -56,84 +56,40 @@ class MacOsScreenCaptureAccessTest {
     }
 
     @Test
-    fun `request launches guide-permissions when preflight is denied`() {
-        val denied =
-            """{"granted":false,"api":"CGPreflightScreenCaptureAccess","binary":"/h","settings_path":"s","deep_link":"d","guidance":"denied"}"""
-        val granted =
-            """{"granted":true,"api":"CGPreflightScreenCaptureAccess","binary":"/h","settings_path":"s","deep_link":"d","guidance":"ok"}"""
+    fun `request runs the guide, which checks the helper's own permissions`() {
         val argvs = mutableListOf<List<String>>()
-        var call = 0
-        val factory = MacOsScreenCaptureAccess.ProcessFactory { args ->
-            argvs += args
-            call += 1
-            if (call == 1) {
-                FakeProcess(stdout = denied + "\n", exitCode = 6)
-            } else {
-                FakeProcess(stdout = granted + "\n", exitCode = 0)
-            }
-        }
-        val result =
-            MacOsScreenCaptureAccess.request(
-                helperExtractor = stubExtractor(),
-                processFactory = factory,
-                isMacOs = { true },
-            )
+        val result = requestWith(stubExtractor(), argvs, granted = true)
         assertTrue(result.granted)
-        assertEquals(2, argvs.size)
-        assertEquals("preflight", argvs[0][argvs[0].indexOf("--mode") + 1])
-        assertEquals(MacOsScreenCaptureAccess.GUIDE_MODE, argvs[1][argvs[1].indexOf("--mode") + 1])
-        assertFalse(argvs[1].contains("--reapproval"), "first grant must not use reapproval copy")
+        val argv = argvs.single()
+        assertEquals(MacOsScreenCaptureAccess.GUIDE_MODE, argv[argv.indexOf("--mode") + 1])
+        assertFalse(argv.contains("--reapproval"), "first grant must not use reapproval copy")
     }
 
     @Test
-    fun `request passes reapproval after a prior grant marker exists`() {
-        val denied =
-            """{"granted":false,"api":"CGPreflightScreenCaptureAccess","binary":"/h","settings_path":"s","deep_link":"d","guidance":"denied"}"""
-        val granted =
-            """{"granted":true,"api":"CGPreflightScreenCaptureAccess","binary":"/h","settings_path":"s","deep_link":"d","guidance":"ok"}"""
+    fun `request passes reapproval only after a prior grant`() {
         val extractor = stubExtractor()
-        // Seed a prior grant so the guide uses re-approval copy.
-        MacOsScreenCaptureAccess.request(
-            helperExtractor = extractor,
-            processFactory = { FakeProcess(stdout = granted + "\n", exitCode = 0) },
-            isMacOs = { true },
-        )
         val argvs = mutableListOf<List<String>>()
-        var call = 0
-        MacOsScreenCaptureAccess.request(
+        assertFalse(requestWith(extractor, argvs, granted = false).granted)
+        requestWith(extractor, argvs, granted = true)
+        requestWith(extractor, argvs, granted = true)
+        assertEquals(listOf(false, false, true), argvs.map { it.contains("--reapproval") })
+    }
+
+    private fun requestWith(
+        extractor: HelperBinaryExtractor,
+        argvs: MutableList<List<String>>,
+        granted: Boolean,
+    ): ScreenCaptureAccessResult {
+        val json =
+            """{"granted":$granted,"api":"CGPreflightScreenCaptureAccess","binary":"/h","settings_path":"s","deep_link":"d","guidance":"g"}"""
+        return MacOsScreenCaptureAccess.request(
             helperExtractor = extractor,
             processFactory = { args ->
                 argvs += args
-                call += 1
-                if (call == 1) FakeProcess(stdout = denied + "\n", exitCode = 6)
-                else FakeProcess(stdout = granted + "\n", exitCode = 0)
+                FakeProcess(stdout = json + "\n", exitCode = if (granted) 0 else 6)
             },
             isMacOs = { true },
         )
-        assertEquals(2, argvs.size)
-        assertTrue(
-            argvs[1].contains("--reapproval"),
-            "lapsed grant must pass --reapproval to the guide",
-        )
-    }
-
-    @Test
-    fun `request skips guide when preflight already granted`() {
-        val granted =
-            """{"granted":true,"api":"CGPreflightScreenCaptureAccess","binary":"/h","settings_path":"s","deep_link":"d","guidance":"ok"}"""
-        var calls = 0
-        val factory = MacOsScreenCaptureAccess.ProcessFactory {
-            calls += 1
-            FakeProcess(stdout = granted + "\n", exitCode = 0)
-        }
-        val result =
-            MacOsScreenCaptureAccess.request(
-                helperExtractor = stubExtractor(),
-                processFactory = factory,
-                isMacOs = { true },
-            )
-        assertTrue(result.granted)
-        assertEquals(1, calls, "must not open the guide window when already granted")
     }
 
     @Test

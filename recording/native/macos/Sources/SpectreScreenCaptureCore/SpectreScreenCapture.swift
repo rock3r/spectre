@@ -236,6 +236,17 @@ enum ScreenCaptureAccess {
         return result(granted: granted, binaryPath: binaryPath)
     }
 
+    /// The guide's result: Screen Recording, plus a note when Accessibility is still missing.
+    static func guideResult(screenRecording: Bool, accessibility: Bool, binaryPath: String)
+        -> ScreenCaptureAccessResult {
+        let base = result(granted: screenRecording, binaryPath: binaryPath)
+        guard !accessibility else { return base }
+        return ScreenCaptureAccessResult(
+            granted: base.granted, binaryPath: base.binaryPath, settingsPath: base.settingsPath,
+            deepLink: base.deepLink,
+            guidance: base.guidance + " Accessibility is not granted. Only app sessions need it.")
+    }
+
     static func result(granted: Bool, binaryPath: String) -> ScreenCaptureAccessResult {
         let guidance: String
         if granted {
