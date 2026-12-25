@@ -631,10 +631,13 @@ Look for patterns such as `Sandbox: java(...) deny(1) mach-lookup`,
   the panel to stop at any point. Capture/record paths never open this guide themselves; they
   fail fast with a structured error agents can relay.
 - **Accessibility on macOS 27.3 and later.** The pane is called **System & App Protection
-  Override**, and you allow control per app. Click **+**, choose Spectre Capture Helper, click
-  **Choose Apps**, add the app you test and set it to **Always**. Add each further app the same
-  way: the guide stops once any one app is allowed. An app that is not allowed gives
-  `permission-missing`.
+  Override**. Click **+**, choose Spectre Capture Helper, click **Override System Protections**
+  and confirm. This lets Spectre control every app, including apps you build yourself: an app
+  without a bundle identifier cannot be allowed by itself. If you prefer **Choose Apps**, Spectre
+  can only use the apps you add there and the guide does not count that as done. An app that is
+  not allowed gives `permission-missing`. Open a new session after you change this.
+- **macOS leaves its own permission message open.** The message from macOS stays after you have
+  given the permission. Spectre cannot close it; you can.
 - **Settings row should say Spectre Capture Helper.** A Terminal/IntelliJ/java row identifies
   the spawning app.
   If only the spawning app appears, upgrade Spectre and unset

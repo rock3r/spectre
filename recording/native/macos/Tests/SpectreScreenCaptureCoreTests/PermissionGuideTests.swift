@@ -34,8 +34,8 @@ final class PermissionGuideTests: XCTestCase {
         XCTAssertEqual(PermissionGuideCopy.steps(.screenRecording, perApp: true).map(\.sample), [.helperSwitch])
         XCTAssertEqual(PermissionGuideCopy.steps(.accessibility, perApp: false).map(\.sample), [.helperSwitch])
         XCTAssertEqual(PermissionGuideCopy.steps(.accessibility, perApp: true).map(\.title), [
-            "Click + below the list", "Choose Spectre Capture Helper", "Click Choose Apps",
-            "Click + below No Items", "Choose the app you want to test", "Set that app to Always", "Click Done",
+            "Click + below the list", "Choose Spectre Capture Helper", "Click Override System Protections",
+            "Confirm with Allow System & App Protection Override",
         ])
     }
 
@@ -61,6 +61,20 @@ final class PermissionGuideTests: XCTestCase {
         XCTAssertTrue(result.guidance.contains("Accessibility is not granted"))
         XCTAssertFalse(ScreenCaptureAccess.guideResult(screenRecording: true, accessibility: true, binaryPath: "/x")
             .guidance.contains("Accessibility"))
+    }
+
+    func testReadsTheStatusFromANewProcess() throws {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("status-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: script) }
+        func answer(_ text: String) throws -> PermissionStatus? {
+            try Data("#!/bin/sh\n[ \"$1\" = permission-status ] && echo '\(text)'\n".utf8).write(to: script)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            return PermissionStatus.fromNewProcess(script)
+        }
+        XCTAssertEqual(try answer(#"{"screenRecording":true,"accessibility":false}"#),
+                       PermissionStatus(screenRecording: true, accessibility: false))
+        XCTAssertNil(try answer("nonsense"))
+        XCTAssertNil(PermissionStatus.fromNewProcess(URL(fileURLWithPath: "/nonexistent")))
     }
 
     func testPanelSitsBesideSettingsAndStaysOnScreen() {

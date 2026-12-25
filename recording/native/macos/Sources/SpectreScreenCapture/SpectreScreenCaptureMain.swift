@@ -15,6 +15,9 @@ enum SpectreScreenCapture {
         if argv.dropFirst() == ["accessibility-session"] {
             exit(AccessibilitySessionCommand.run())
         }
+        if argv.dropFirst() == [PermissionStatusCommand.name] {
+            exit(PermissionStatusCommand.run())
+        }
         if argv.dropFirst() == ["app-launcher"] {
             exit(AppLauncherCommand.run())
         }

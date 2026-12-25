@@ -108,7 +108,7 @@ These operations are refused with `unsupported-for-session` or `unsupported-for-
 
 | System | Needed |
 | --- | --- |
-| macOS | Accessibility for the tree and actions, and Screen Recording for stills and recordings. Both are for **Spectre Capture Helper**. Check them with `spectre permissions check`. |
+| macOS | Accessibility for the tree and actions, and Screen Recording for stills and recordings. Both are for **Spectre Capture Helper**. On macOS 27.3 and later, choose **Override System Protections** for it, so that it can control any app. Check them with `spectre permissions check`. |
 | Windows | None. An app that runs as administrator cannot be read from a normal session. |
 | Linux | Accessibility must be on in the desktop session. |
 

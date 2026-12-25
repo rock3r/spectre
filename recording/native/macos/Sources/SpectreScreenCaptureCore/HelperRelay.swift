@@ -42,7 +42,7 @@ public enum HelperRelay {
             isApp: bundle.bundleURL.pathExtension == "app" && bundle.bundleIdentifier != nil,
             isWorker: ProcessInfo.processInfo.environment[workerVariable] != nil,
             screenRecording: { CGPreflightScreenCaptureAccess() },
-            accessibility: { AXIsProcessTrusted() })
+            accessibility: { AccessibilityTrust.isAllowedForAllApps() })
         else { return }
         runRelay(app: bundle.bundleURL, arguments: Array(argv.dropFirst()))
     }

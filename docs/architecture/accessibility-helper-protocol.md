@@ -131,14 +131,11 @@ result remains deterministic.
 
 ### macOS AX
 
-The reader checks Accessibility without prompting. Since macOS 27.3 people allow control per app, and
-`AXIsProcessTrusted()` is true as soon as any one app is allowed. So the reader names the target app
-with `AXTrustedCheckOptionTargetBundleIdentifier`, and treats `kAXErrorAPIDisabled` as a missing
-permission too. In both cases it returns `permission-missing` with the System Settings link. It runs
-inside the signed
-**Spectre Capture Helper.app**, so TCC grants belong to that exact signed app identity, not Terminal
-or a copied Swift executable. It sets `AXUIElementSetMessagingTimeout`, uses
-`AXUIElementCopyMultipleAttributeValues` for batch reads, and maps `AXIdentifier` to `id`.
+The reader checks Accessibility without prompting. Since macOS 27.3 people can allow control of all
+apps or of single apps, and `AXIsProcessTrusted()` is true as soon as any one app is allowed. So the
+reader names the target app (`AXTrustedCheckOptionTargetBundleIdentifier`). An app without a bundle
+identifier cannot be allowed by itself, so it needs control of all apps
+(`kAXTrustedCheckTargetAllApplications`), which is also what the permission guide asks for.
 
 AX bounds are screen coordinates. `onScreen` is nevertheless computed geometrically because AX can
 return scrolled nodes far outside the window. A popover exposed as an `AXDialog` remains in its

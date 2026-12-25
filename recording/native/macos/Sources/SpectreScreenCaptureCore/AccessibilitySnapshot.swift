@@ -16,9 +16,9 @@ private var accessibilitySettingsPath: String {
 }
 private var accessibilityPermissionMessage: String {
     let step = AccessibilityTrust.supportsPerApp
-        ? "allow Spectre Capture Helper to control the target app" : "enable the signed helper"
+        ? "allow Spectre Capture Helper to override system protections" : "enable the signed helper"
     return "Accessibility is not granted for Spectre Capture Helper. Open \(accessibilitySettingsPath) "
-        + "(\(accessibilityDeepLink)), \(step), then retry. Spectre did not request permission."
+        + "(\(accessibilityDeepLink)), \(step), then retry in a new session. Spectre did not request permission."
 }
 let accessibilityDeepLink = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 

@@ -27,8 +27,7 @@ enum GuidedPermission: Equatable {
     func request() {
         switch self {
         case .screenRecording: _ = CGRequestScreenCaptureAccess()
-        case .accessibility:
-            _ = AXIsProcessTrustedWithOptions([AccessibilityTrust.promptOption: true] as CFDictionary)
+        case .accessibility: AccessibilityTrust.requestAllApps()
         }
     }
 }
@@ -36,7 +35,7 @@ enum GuidedPermission: Equatable {
 struct PermissionGuideStep: Equatable {
     /// A copy of the control to look for.
     enum Sample: Equatable {
-        case none, helperSwitch, addButton(emptyList: Bool), recentlyRequested, always
+        case none, helperSwitch, addButton, recentlyRequested
     }
     let title: String
     var hint: String?
@@ -60,6 +59,9 @@ enum PermissionGuideCopy {
         }
     }
 
+    /// The system's message stays open after the permission is there, and an app cannot close it.
+    static let systemMessage = "macOS may also show its own message. You can close it."
+
     static func steps(_ permission: GuidedPermission, perApp: Bool) -> [PermissionGuideStep] {
         guard permission == .accessibility, perApp else {
             return [.init(title: "Turn on this switch",
@@ -67,15 +69,12 @@ enum PermissionGuideCopy {
                           sample: .helperSwitch)]
         }
         return [
-            .init(title: "Click + below the list", sample: .addButton(emptyList: false)),
+            .init(title: "Click + below the list", sample: .addButton),
             .init(title: "Choose \(helperName)", hint: "Not there? Click Choose App… and find it.",
                   sample: .recentlyRequested),
-            .init(title: "Click Choose Apps",
-                  hint: "Override System Protections is only needed for apps without a bundle identifier."),
-            .init(title: "Click + below No Items", sample: .addButton(emptyList: true)),
-            .init(title: "Choose the app you want to test"),
-            .init(title: "Set that app to Always", sample: .always),
-            .init(title: "Click Done"),
+            .init(title: "Click Override System Protections",
+                  hint: "Not Choose Apps: apps you build yourself often cannot be allowed one by one."),
+            .init(title: "Confirm with Allow System & App Protection Override"),
         ]
     }
 }
@@ -346,6 +345,69 @@ final class PermissionGuideModel: ObservableObject {
     }
 }
 
+/// The permissions as a new process sees them. A running process can miss a change: on macOS 27.3 the
+/// guide was still told "not trusted" long after the person had allowed control of all apps.
+struct PermissionStatus: Codable, Equatable {
+    static let command = "permission-status"
+    var screenRecording: Bool
+    var accessibility: Bool
+
+    static func current() -> Self {
+        Self(screenRecording: CGPreflightScreenCaptureAccess(),
+             accessibility: AccessibilityTrust.isAllowedForAllApps())
+    }
+
+    /// Asks a new copy of [executable], which inherits this process's identity. Nil if it gives no answer.
+    static func fromNewProcess(_ executable: URL) -> Self? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = executable
+        process.arguments = [command]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+}
+
+public enum PermissionStatusCommand {
+    public static let name = PermissionStatus.command
+
+    public static func run() -> Int32 {
+        guard let data = try? JSONEncoder().encode(PermissionStatus.current()) else { return 5 }
+        FileHandle.standardOutput.write(data)
+        return 0
+    }
+}
+
+/// Asks again and again in the background, and keeps the last answer.
+private final class PermissionWatch: @unchecked Sendable {
+    private static let interval: TimeInterval = 0.5
+    private let lock = NSLock()
+    private var last: PermissionStatus
+
+    init(_ first: PermissionStatus) { last = first }
+
+    var status: PermissionStatus {
+        lock.lock(); defer { lock.unlock() }
+        return last
+    }
+
+    func update(_ executable: URL) {
+        guard let next = PermissionStatus.fromNewProcess(executable) else { return }
+        lock.lock(); defer { lock.unlock() }
+        last = next
+    }
+
+    func start(_ executable: URL) {
+        Thread.detachNewThread { [self] in
+            while true { update(executable); Thread.sleep(forTimeInterval: Self.interval) }
+        }
+    }
+}
+
 private final class QuitHandler: NSObject, NSApplicationDelegate {
     private let quit: () -> Never
 
@@ -360,15 +422,19 @@ public enum PermissionGuideApp {
 
     @MainActor
     public static func run(binaryPath: String, reapproval: Bool) {
+        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: binaryPath)
+        let watch = PermissionWatch(.current())
         // Screen Recording decides the result. Accessibility is only needed for app sessions.
         func finish() -> Never {
-            let granted = CGPreflightScreenCaptureAccess()
+            let status = watch.status
             let result = ScreenCaptureAccess.guideResult(
-                screenRecording: granted, accessibility: AXIsProcessTrusted(), binaryPath: binaryPath)
+                screenRecording: status.screenRecording, accessibility: status.accessibility,
+                binaryPath: binaryPath)
             FileHandle.standardOutput.write(Data(result.jsonLine.utf8))
-            exit(granted ? 0 : 6)
+            exit(status.screenRecording ? 0 : 6)
         }
-        if CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() { finish() }
+        if watch.status == PermissionStatus(screenRecording: true, accessibility: true) { finish() }
+        watch.start(executable)
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -380,7 +446,7 @@ public enum PermissionGuideApp {
         app.delegate = quitHandler
         let model = PermissionGuideModel(
             reapproval: reapproval, perApp: AccessibilityTrust.supportsPerApp,
-            screenRecording: { CGPreflightScreenCaptureAccess() }, accessibility: { AXIsProcessTrusted() },
+            screenRecording: { watch.status.screenRecording }, accessibility: { watch.status.accessibility },
             show: { permission in
                 permission.request()
                 if let url = URL(string: permission.deepLink) { NSWorkspace.shared.open(url) }
@@ -465,6 +531,8 @@ struct PermissionGuideCard: View {
             if let permission {
                 Text(PermissionGuideCopy.reason(permission)).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Text(PermissionGuideCopy.systemMessage).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 let steps = PermissionGuideCopy.steps(permission, perApp: perApp)
                 ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                     PermissionGuideStepView(number: index + 1, step: step)
@@ -507,15 +575,12 @@ private struct PermissionGuideStepView: View {
         case .none: EmptyView()
         case .helperSwitch:
             row { helper; Spacer(minLength: 0); switchOn }
-        case let .addButton(emptyList):
-            VStack(spacing: 6) {
-                if emptyList { Text("No Items").font(.callout).foregroundStyle(.secondary) }
-                HStack(spacing: 10) {
-                    Image(systemName: "plus").foregroundStyle(Color.accentColor).frame(width: 22, height: 22)
-                        .overlay { RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: 2) }
-                    Image(systemName: "minus").foregroundStyle(.tertiary)
-                    Spacer()
-                }
+        case .addButton:
+            HStack(spacing: 10) {
+                Image(systemName: "plus").foregroundStyle(Color.accentColor).frame(width: 22, height: 22)
+                    .overlay { RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: 2) }
+                Image(systemName: "minus").foregroundStyle(.tertiary)
+                Spacer()
             }
             .modifier(SampleControl())
         case .recentlyRequested:
@@ -524,14 +589,6 @@ private struct PermissionGuideStepView: View {
                 HStack(spacing: 8) { helper; Spacer(minLength: 0) }
             }
             .modifier(SampleControl())
-        case .always:
-            row {
-                Text("Your app").font(.callout)
-                Spacer(minLength: 0)
-                Text("Always").font(.callout)
-                Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
-                    .foregroundStyle(Color.accentColor)
-            }
         }
     }
 
