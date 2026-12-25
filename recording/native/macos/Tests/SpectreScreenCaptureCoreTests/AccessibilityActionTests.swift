@@ -102,6 +102,18 @@ final class AccessibilityActionTests: XCTestCase {
         XCTAssertThrowsError(try run("set-value", text))
     }
 
+    func testASliderThatShowsTextIsSetWithANumber() throws {
+        let slider = FakeElement([kAXValueAttribute: "50%", kAXMaxValueAttribute: 100],
+                                 settable: [kAXValueAttribute])
+
+        // The app chooses the new text, so there is nothing to compare it with.
+        XCTAssertEqual(try run("set-value", slider, value: "40"),
+                       .init(submission: .complete, effect: .notChecked))
+        XCTAssertEqual(slider.attributes[kAXValueAttribute] as? Double, 40)
+        slider.attributes[kAXValueAttribute] = "40%"
+        XCTAssertThrowsError(try run("set-value", slider, value: "40%"))
+    }
+
     func testTimeoutIsUnknownAndADeadElementIsStale() {
         let button = FakeElement(actions: [kAXPressAction])
         button.failure = .timedOut
