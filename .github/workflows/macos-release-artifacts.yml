@@ -344,12 +344,13 @@ jobs:
             # directory so Homebrew does not strip the application bundle itself on install.
             notarization_archive="$workspace/Spectre.app.zip"
             ditto -c -k --sequesterRsrc --keepParent "$app" "$notarization_archive"
+            # Without `|| true`, a failed submission ends the script before its output is printed.
             notarization_output=$(xcrun notarytool submit "$notarization_archive" \
               --key "$API_KEY_PATH" \
               --key-id "$APPLE_NOTARY_API_KEY_ID" \
               --issuer "$APPLE_NOTARY_API_ISSUER" \
               --timeout 30m \
-              --wait 2>&1)
+              --wait 2>&1) || true
             printf '%s\n' "$notarization_output"
             if ! printf '%s\n' "$notarization_output" | grep -q 'status: Accepted'; then
               submission_id=$(printf '%s\n' "$notarization_output" | awk '/^[[:space:]]*id:/ { print $2; exit }')
