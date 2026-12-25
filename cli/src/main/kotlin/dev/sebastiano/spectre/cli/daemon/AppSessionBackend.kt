@@ -33,8 +33,7 @@ internal class AppSessionBackendException(
 ) : IOException(message, cause)
 
 /** Helper session request exceeded its deadline. */
-internal class HelperSessionTimeoutException(timeoutMs: Long) :
-    IOException("app session helper exceeded its ${timeoutMs}ms deadline")
+internal class HelperSessionTimeoutException(message: String) : IOException(message)
 
 /** Backend that pins a process and reads its accessibility tree for one app session. */
 internal interface AppSessionBackend : AutoCloseable {
@@ -102,6 +101,8 @@ internal class HelperSessionAppSessionBackend(
     },
     /** Covers the helper's own startup too, because the first call starts it. */
     private val pinTimeoutMs: Long = PIN_TIMEOUT_MS,
+    private val windows: Boolean =
+        System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true),
 ) : AppSessionBackend {
     private val json = Json { ignoreUnknownKeys = true }
     private val responses = LinkedBlockingQueue<String>()
@@ -111,6 +112,7 @@ internal class HelperSessionAppSessionBackend(
     @Volatile private var process: Process? = null
     @Volatile private var readerThread: Thread? = null
     @Volatile private var closed: Boolean = false
+    @Volatile private var answered: Boolean = false
 
     override fun pin(pid: Long): PinnedProcess {
         val id = nextRequestId.incrementAndGet()
@@ -440,7 +442,7 @@ internal class HelperSessionAppSessionBackend(
                 val remainingNanos = deadlineNanos - System.nanoTime()
                 if (remainingNanos <= 0) {
                     close()
-                    throw HelperSessionTimeoutException(timeoutMs)
+                    throw HelperSessionTimeoutException(timeoutMessage(timeoutMs))
                 }
                 val remainingMs = (remainingNanos / 1_000_000L).coerceAtLeast(1L)
                 val line =
@@ -448,17 +450,32 @@ internal class HelperSessionAppSessionBackend(
                         ?: if (closed) throw IOException("app session helper is closed")
                         else {
                             close()
-                            throw HelperSessionTimeoutException(timeoutMs)
+                            throw HelperSessionTimeoutException(timeoutMessage(timeoutMs))
                         }
                 if (line == HELPER_EOF) {
                     throw IOException("app session helper closed its output")
                 }
                 val envelope = json.parseToJsonElement(line).jsonObject
                 val responseId = (envelope["id"] as? JsonPrimitive)?.longOrNull
+                answered = true
                 if (responseId == requestId) return@synchronized envelope
                 requireNotNull(responseId) { "helper session response is missing id" }
             }
             @Suppress("UNREACHABLE_CODE") error("unreachable")
+        }
+
+    /**
+     * Without its runtime, the Windows helper does not exit: Windows shows a dialog and waits, so
+     * the missing answer is the only sign of it.
+     */
+    private fun timeoutMessage(timeoutMs: Long): String =
+        when {
+            answered -> "app session helper exceeded its ${timeoutMs}ms deadline"
+            windows ->
+                "app session helper did not answer its first request within ${timeoutMs}ms. It " +
+                    "needs .NET 8 Desktop Runtime and Windows App Runtime 1.8; check that both " +
+                    "are installed"
+            else -> "app session helper did not answer its first request within ${timeoutMs}ms"
         }
 
     private fun ensureStarted(): Process {
