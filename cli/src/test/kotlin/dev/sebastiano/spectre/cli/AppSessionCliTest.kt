@@ -169,6 +169,25 @@ class AppSessionCliTest {
     }
 
     @Test
+    fun `find prints snapshot notes apart from the nodes`() {
+        val output = StringBuilder()
+        val errors = StringBuilder()
+        val cli =
+            SpectreCli(
+                request = {
+                    DaemonResponse.AppNodes("app-42-1", emptyList(), listOf("may be incomplete"))
+                },
+                output = output,
+                errorOutput = errors,
+            )
+
+        assertEquals(0, cli.run(listOf("find", "app-42-1", "--role", "button", "--json")))
+
+        assertEquals("notice: may be incomplete", errors.toString().trim())
+        assertTrue("incomplete" !in output)
+    }
+
+    @Test
     fun `find app selectors print keys and opaque refs`() {
         val output = StringBuilder()
         var seen: DaemonRequest? = null

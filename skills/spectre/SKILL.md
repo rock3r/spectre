@@ -204,6 +204,8 @@ spectre screenshot "$SESSION" --window 0 --output ./window.png
 - MCP has `open`, `find`, `act`, `windows`, `screenshot`, `record_start` and `accessibility_tree` with
   `session_id`. `launch --app` and `ps --apps` are CLI only.
 - On Linux, `act` needs accessibility switched on for the desktop session. The one-read opt-in below is not enough.
+- If `a11y tree` or `find` reports that the accessibility tree may be incomplete (macOS), read it again before
+  you conclude that a node is missing.
 
 #### Read a tree without a session
 

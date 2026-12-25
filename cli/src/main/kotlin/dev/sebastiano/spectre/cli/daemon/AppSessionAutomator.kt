@@ -228,7 +228,7 @@ internal class AppSessionAutomator(
         )
 
     sealed interface FindResult {
-        data class Nodes(val nodes: List<AccessibilityNode>) : FindResult
+        data class Nodes(val nodes: List<AccessibilityNode>, val notes: List<String>) : FindResult
 
         data class Error(val response: DaemonResponse) : FindResult
     }
@@ -354,7 +354,7 @@ internal class AppSessionAutomator(
                 if (!selector.matches(target)) return@mapNotNull null
                 node.copy(ref = refFor(snapshotId, window.key, node.key))
             }
-        return FindResult.Nodes(matches)
+        return FindResult.Nodes(matches, snapshot.notes)
     }
 
     /** Keeps nodes outside the session's selected window out of partial error snapshots. */

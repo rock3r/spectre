@@ -49,6 +49,13 @@ allowance. `allowAccessibilityEnable` defaults to `false`. A Linux helper may te
 restore the original value on every return path, including structured errors and timeouts. With the
 default, a disabled session returns `accessibility-disabled` without changing session state.
 
+Some macOS apps build their tree only when something reads it, answer with a placeholder until it is
+ready, and drop it again after a pause. So the macOS helper rereads until two reads in a row have the
+same node keys. The first read never counts. It does this for every `accessibility-snapshot`, and in
+a session for the first read after `pin` and after 5 s without a successful read. It stops after 1.5 s
+or at `timeoutMs`, returns the last read, and says in `notes` that the tree may be incomplete. Only
+the returned read uses one of the session's retained snapshots.
+
 ## Successful response
 
 ```json

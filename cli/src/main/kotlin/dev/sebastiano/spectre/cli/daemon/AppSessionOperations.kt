@@ -164,7 +164,7 @@ internal class AppSessionOperations(
         return try {
             when (val result = automator.findAppNodes(request)) {
                 is AppSessionAutomator.FindResult.Nodes ->
-                    DaemonResponse.AppNodes(request.sessionId, result.nodes)
+                    DaemonResponse.AppNodes(request.sessionId, result.nodes, result.notes)
                 is AppSessionAutomator.FindResult.Error -> result.response
             }
         } catch (exception: AppSessionException) {
