@@ -26,6 +26,12 @@ final class HelperRelayTests: XCTestCase {
         XCTAssertFalse(needsRelay(["app-launcher"]))
     }
 
+    func testAWorkerThatIsQuitContinuesOnceInANewProcess() {
+        XCTAssertTrue(HelperRelay.canRestart([HelperRelay.workerVariable: "1"]))
+        XCTAssertFalse(HelperRelay.canRestart([HelperRelay.workerVariable: "2"]))
+        XCTAssertFalse(HelperRelay.canRestart([:]))
+    }
+
     func testNeverRelaysAgainOrOutsideTheAppBundle() {
         XCTAssertFalse(needsRelay(["--mode", "guide-permissions"], isWorker: true))
         XCTAssertFalse(needsRelay(["--mode", "preflight"], isApp: false))

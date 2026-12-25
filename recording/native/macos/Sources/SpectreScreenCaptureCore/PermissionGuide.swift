@@ -346,6 +346,14 @@ final class PermissionGuideModel: ObservableObject {
     }
 }
 
+private final class QuitHandler: NSObject, NSApplicationDelegate {
+    private let quit: () -> Never
+
+    init(quit: @escaping () -> Never) { self.quit = quit }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { quit() }
+}
+
 public enum PermissionGuideApp {
     private static let settingsGoneExit: TimeInterval = 25
     private static let doneDelay: TimeInterval = 3
@@ -364,6 +372,12 @@ public enum PermissionGuideApp {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        // Without this, "Quit & Reopen" in System Settings ends the guide without a result.
+        let quitHandler = QuitHandler {
+            if HelperRelay.canRestart(ProcessInfo.processInfo.environment) { exit(HelperRelay.restartExit) }
+            finish()
+        }
+        app.delegate = quitHandler
         let model = PermissionGuideModel(
             reapproval: reapproval, perApp: AccessibilityTrust.supportsPerApp,
             screenRecording: { CGPreflightScreenCaptureAccess() }, accessibility: { AXIsProcessTrusted() },
@@ -414,7 +428,7 @@ public enum PermissionGuideApp {
             }
         }
         RunLoop.main.add(timer, forMode: .common)
-        app.run()
+        withExtendedLifetime(quitHandler) { app.run() }
         exit(6)
     }
 }

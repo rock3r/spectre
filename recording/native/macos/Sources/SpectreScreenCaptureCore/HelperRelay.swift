@@ -18,6 +18,17 @@ public enum HelperRelay {
     private static let forwardedVariables = ["SPECTRE_RECORDING_RESULT"]
     private static let startTimeoutMs: Int32 = 10_000
     private static let failureExit: Int32 = 5
+    /// The worker was asked to quit and wants to go on in a new process.
+    static let restartExit: Int32 = 75
+    private static let lastAttempt = 2
+
+    /// System Settings offers to quit and reopen an app that gets Screen Recording. It reopens the app
+    /// without its arguments, so the host starts the worker again instead. Once is enough, and it
+    /// keeps a logout from being answered with new workers.
+    static func canRestart(_ environment: [String: String]) -> Bool {
+        guard let attempt = environment[workerVariable].flatMap({ Int($0) }) else { return false }
+        return attempt < lastAttempt
+    }
 
     /// Returns only when this process should do the work itself.
     public static func runIfNeeded(_ argv: [String]) {
@@ -146,23 +157,30 @@ public enum HelperRelay {
         guard status >= 0, relayPid > 0 else { exit(failureExit) }
         func report(_ line: String) { _ = line.withCString { write(status, $0, strlen($0)) } }
 
-        let worker = Process()
-        worker.executableURL = Bundle.main.executableURL
-        worker.arguments = arguments
-        worker.currentDirectoryURL = URL(fileURLWithPath: directory)
-        worker.environment = ProcessInfo.processInfo.environment.merging([workerVariable: "1"]) { $1 }
-        let ended = DispatchSemaphore(value: 0)
-        worker.terminationHandler = { _ in ended.signal() }
+        let current = CurrentWorker()
+        func start(attempt: Int) -> (Process, DispatchSemaphore) {
+            let worker = Process()
+            worker.executableURL = Bundle.main.executableURL
+            worker.arguments = arguments
+            worker.currentDirectoryURL = URL(fileURLWithPath: directory)
+            worker.environment = ProcessInfo.processInfo.environment
+                .merging([workerVariable: "\(attempt)"]) { $1 }
+            let ended = DispatchSemaphore(value: 0)
+            worker.terminationHandler = { _ in ended.signal() }
+            do { try current.start(worker) } catch { exit(failureExit) }
+            return (worker, ended)
+        }
 
         signal(SIGTERM, SIG_IGN)
-        do { try worker.run() } catch { exit(failureExit) }
+        var attempt = 1
+        var (worker, ended) = start(attempt: attempt)
         let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        terminate.setEventHandler { worker.terminate() }
+        terminate.setEventHandler { current.terminate() }
         terminate.resume()
         // A killed relay cannot forward anything. SIGTERM lets a recording finish its file first.
         let relayGone = {
-            worker.terminate()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { kill(worker.processIdentifier, SIGKILL) }
+            current.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { current.kill() }
         }
         let relay = DispatchSource.makeProcessSource(identifier: relayPid, eventMask: .exit, queue: .global())
         relay.setEventHandler(handler: relayGone)
@@ -171,10 +189,46 @@ public enum HelperRelay {
 
         report("\(getpid())\n")
         ended.wait()
+        while worker.terminationReason == .exit, worker.terminationStatus == restartExit,
+              attempt < lastAttempt, !current.isStopping {
+            attempt += 1
+            (worker, ended) = start(attempt: attempt)
+            ended.wait()
+        }
         let code = worker.terminationReason == .uncaughtSignal
             ? 128 + worker.terminationStatus : worker.terminationStatus
         report("\(code)\n")
         withExtendedLifetime((terminate, relay)) { exit(0) }
+    }
+}
+
+/// The worker that runs now. A stop also reaches a worker that starts later.
+private final class CurrentWorker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var worker: Process?
+    private var stopping = false
+
+    var isStopping: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stopping
+    }
+
+    func start(_ next: Process) throws {
+        lock.lock(); defer { lock.unlock() }
+        try next.run()
+        worker = next
+        if stopping { next.terminate() }
+    }
+
+    func terminate() {
+        lock.lock(); defer { lock.unlock() }
+        stopping = true
+        worker?.terminate()
+    }
+
+    func kill() {
+        lock.lock(); defer { lock.unlock() }
+        if let worker, worker.isRunning { Darwin.kill(worker.processIdentifier, SIGKILL) }
     }
 }
 
