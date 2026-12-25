@@ -40,7 +40,6 @@ anyhow = "1"
 # x11rb: pure-Rust X11 client for the Composite and Damage extensions (`x11_offscreen.rs`). It talks
 # to the X server directly, so covered-window capture needs no libXcomposite at runtime.
 x11rb = { version = "=0.13.1", default-features = false, features = ["composite", "damage"] }
-time = { version = "=0.3.36", features = ["formatting"] }
 
 [profile.release]
 # Strip symbols + LTO for distribution: cuts the binary from ~6 MB to ~1.5 MB. Helper is
