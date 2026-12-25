@@ -83,13 +83,30 @@ enum PermissionGuideCopy {
 
 /// All rects use AppKit coordinates (origin bottom-left).
 enum PermissionGuidePlacement {
-    /// Beside the window. With no space on either side, over its sidebar and not over the list.
-    static func panelFrame(size: CGSize, beside window: CGRect, in area: CGRect) -> CGRect {
-        var x = window.maxX
-        if x + size.width > area.maxX { x = window.minX - size.width }
-        if x < area.minX { x = max(area.minX, window.minX) }
-        let y = max(min(window.midY - size.height / 2, area.maxY - size.height), area.minY)
-        return CGRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height)
+    /// Beside all System Settings windows, and never over a dialog, a menu or a password prompt: some
+    /// steps are inside those dialogs, so the guide has to stay visible next to them. With no space on
+    /// either side it covers the sidebar, not the list. Nil without a free place or without Settings.
+    static func panelFrame(size: CGSize, windows: [OnScreenWindow], area: (CGRect) -> CGRect?) -> CGRect? {
+        func extent(_ window: OnScreenWindow) -> CGFloat { window.bounds.width * window.bounds.height }
+        let settings = windows.filter { isSystemSettingsWindow(ownerName: $0.owner, ownerPID: $0.ownerPID) }
+        let large = settings.filter { $0.layer == 0 && $0.bounds.width > 100 && $0.bounds.height > 100 }
+        guard let main = large.max(by: { extent($0) < extent($1) }) else { return nil }
+        let all = large.reduce(main.bounds) { $0.union($1.bounds) }
+        guard let area = area(all) else { return nil }
+        let avoid = settings.filter { $0 != main } + windows.filter {
+            isAuthenticationOwner($0.owner) && $0.bounds.width > 160 && $0.bounds.height > 80
+        }
+        let y = max(min(all.midY - size.height / 2, area.maxY - size.height), area.minY)
+        return [all.maxX, all.minX - size.width, max(area.minX, main.bounds.minX), area.minX, area.maxX - size.width]
+            .filter { $0 >= area.minX && $0 + size.width <= area.maxX }
+            .map { CGRect(x: $0.rounded(), y: y.rounded(), width: size.width, height: size.height) }
+            .first { frame in !avoid.contains { $0.bounds.intersects(frame) } }
+    }
+
+    private static func isAuthenticationOwner(_ owner: String) -> Bool {
+        ["coreautha", "coreauthd", "localauthenticationd"].contains(owner)
+            || owner.localizedCaseInsensitiveContains("LocalAuthentication")
+            || owner.localizedCaseInsensitiveContains("SecurityAgent")
     }
 
     static func visibleArea(for window: CGRect) -> CGRect? {
@@ -139,41 +156,6 @@ enum PermissionGuidePlacement {
         !systemSettingsProcessIDs().isEmpty
     }
 
-    static func systemSettingsWindowBoundsFromCG() -> CGRect? {
-        guard
-            let infoList = CGWindowListCopyWindowInfo(
-                [.optionOnScreenOnly, .excludeDesktopElements],
-                kCGNullWindowID
-            ) as? [[String: Any]]
-        else {
-            return nil
-        }
-
-        let settingsPIDs = systemSettingsProcessIDs()
-        for info in infoList {
-            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
-            let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t
-            // Prefer PID match (works when kCGWindowOwnerName is localized).
-            let isSettings: Bool
-            if let ownerPID, settingsPIDs.contains(ownerPID) {
-                isSettings = true
-            } else {
-                isSettings = owner == "System Settings" || owner == "System Preferences"
-            }
-            guard isSettings else { continue }
-            let layer = info[kCGWindowLayer as String] as? Int ?? 0
-            guard layer == 0 else { continue }
-            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                let cgRect = CGRect(dictionaryRepresentation: boundsDict)
-            else {
-                continue
-            }
-            guard cgRect.width > 100, cgRect.height > 100 else { continue }
-            return cgWindowBoundsToAppKit(cgRect)
-        }
-        return nil
-    }
-
     /// CGWindow bounds: origin top-left of main display.
     static func cgWindowBoundsToAppKit(_ cg: CGRect) -> CGRect {
         let main = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main
@@ -182,32 +164,12 @@ enum PermissionGuidePlacement {
         return CGRect(x: cg.origin.x, y: cocoaY, width: cg.width, height: cg.height)
     }
 
-    /// On-screen window snapshot used for system-UI detection (testable).
+    /// An on-screen window, in AppKit coordinates.
     struct OnScreenWindow: Equatable {
         var owner: String
-        var name: String
-        var layer: Int
+        var layer = 0
         var bounds: CGRect
         var ownerPID: pid_t?
-
-        init(
-            owner: String,
-            name: String = "",
-            layer: Int = 0,
-            bounds: CGRect,
-            ownerPID: pid_t? = nil
-        ) {
-            self.owner = owner
-            self.name = name
-            self.layer = layer
-            self.bounds = bounds
-            self.ownerPID = ownerPID
-        }
-    }
-
-    /// Touch ID, password, and System Settings sheets/alerts — bar must yield (hide).
-    static func isAuthenticationUIVisible() -> Bool {
-        shouldYieldToSystemUI(windows: onScreenWindows())
     }
 
     static func onScreenWindows() -> [OnScreenWindow] {
@@ -222,7 +184,6 @@ enum PermissionGuidePlacement {
         var result: [OnScreenWindow] = []
         for info in infoList {
             let owner = info[kCGWindowOwnerName as String] as? String ?? ""
-            let name = info[kCGWindowName as String] as? String ?? ""
             let layer = info[kCGWindowLayer as String] as? Int ?? 0
             let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t
             guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
@@ -235,81 +196,13 @@ enum PermissionGuidePlacement {
             result.append(
                 OnScreenWindow(
                     owner: owner,
-                    name: name,
                     layer: layer,
-                    bounds: cgRect,
+                    bounds: cgWindowBoundsToAppKit(cgRect),
                     ownerPID: ownerPID
                 )
             )
         }
         return result
-    }
-
-    /// Pure: whether the guide HUD should hide so system UI is not obscured.
-    static func shouldYieldToSystemUI(windows: [OnScreenWindow]) -> Bool {
-        let authOwners: Set<String> = [
-            "SecurityAgent",
-            "coreautha",
-            "coreauthd",
-            "localauthenticationd",
-        ]
-        func isAuthOwner(_ owner: String) -> Bool {
-            authOwners.contains(owner)
-                || owner.localizedCaseInsensitiveContains("LocalAuthentication")
-                || owner.localizedCaseInsensitiveContains("SecurityAgent")
-        }
-        func isSettingsWindow(_ w: OnScreenWindow) -> Bool {
-            isSystemSettingsWindow(ownerName: w.owner, ownerPID: w.ownerPID)
-        }
-        for w in windows {
-            let owner = w.owner
-            if isAuthOwner(owner) {
-                // Ignore tiny helper surfaces; real auth sheets are sizable.
-                if w.bounds.width > 160, w.bounds.height > 80 {
-                    return true
-                }
-            }
-            // Named auth / quit-reopen surfaces — only for Settings / auth agents.
-            // Unrelated apps with "quit" in the title must not hide the guide.
-            let n = w.name
-            if (isAuthOwner(owner) || isSettingsWindow(w)),
-                n.localizedCaseInsensitiveContains("Touch ID")
-                    || n.localizedCaseInsensitiveContains("Use Password")
-                    || n.localizedCaseInsensitiveContains("reopen")
-                    || n.localizedCaseInsensitiveContains("quit")
-            {
-                if w.bounds.width > 160, w.bounds.height > 80 {
-                    return true
-                }
-            }
-        }
-
-        // System Settings sheets / alerts: extra windows or elevated layer.
-        // Touch ID and "quit & reopen" are Settings-owned dialogs, not always SecurityAgent.
-        let settings = windows.filter { isSettingsWindow($0) }
-        if settings.contains(where: { $0.layer != 0 }) {
-            return true
-        }
-        if settings.count >= 2 {
-            // Main privacy window is large; sheets/alerts are smaller overlays.
-            let sorted = settings.sorted {
-                ($0.bounds.width * $0.bounds.height) > ($1.bounds.width * $1.bounds.height)
-            }
-            if let main = sorted.first {
-                for dialog in sorted.dropFirst() {
-                    let area = dialog.bounds.width * dialog.bounds.height
-                    let mainArea = main.bounds.width * main.bounds.height
-                    // Dialog-sized secondary Settings window (Touch ID, quit/reopen, etc.).
-                    if area < mainArea * 0.55,
-                        dialog.bounds.width > 200,
-                        dialog.bounds.height > 120
-                    {
-                        return true
-                    }
-                }
-            }
-        }
-        return false
     }
 }
 
@@ -481,14 +374,12 @@ public enum PermissionGuideApp {
                     settingsGoneSince = since
                     if Date().timeIntervalSince(since) > settingsGoneExit { finish() }
                 }
-                // Never cover Touch ID, a password field or a Settings sheet.
-                guard !PermissionGuidePlacement.isAuthenticationUIVisible(),
-                      let window = PermissionGuidePlacement.systemSettingsWindowBoundsFromCG(),
-                      let area = PermissionGuidePlacement.visibleArea(for: window) else {
+                guard let frame = PermissionGuidePlacement.panelFrame(
+                    size: view.fittingSize, windows: PermissionGuidePlacement.onScreenWindows(),
+                    area: PermissionGuidePlacement.visibleArea) else {
                     panel.orderOut(nil)
                     return
                 }
-                let frame = PermissionGuidePlacement.panelFrame(size: view.fittingSize, beside: window, in: area)
                 if panel.frame != frame { panel.setFrame(frame, display: true) }
                 if !panel.isVisible { panel.orderFront(nil) }
             }

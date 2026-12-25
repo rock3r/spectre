@@ -77,16 +77,45 @@ final class PermissionGuideTests: XCTestCase {
         XCTAssertNil(PermissionStatus.fromNewProcess(URL(fileURLWithPath: "/nonexistent")))
     }
 
-    func testPanelSitsBesideSettingsAndStaysOnScreen() {
-        let area = CGRect(x: 0, y: 0, width: 1600, height: 1000); let size = CGSize(width: 324, height: 500)
-        func frame(_ window: CGRect) -> CGRect {
-            PermissionGuidePlacement.panelFrame(size: size, beside: window, in: area)
+    private func panelFrame(_ windows: [PermissionGuidePlacement.OnScreenWindow], width: CGFloat = 1600) -> CGRect? {
+        PermissionGuidePlacement.panelFrame(size: CGSize(width: 324, height: 430), windows: windows,
+                                            area: { _ in CGRect(x: 0, y: 0, width: width, height: 1000) })
+    }
+
+    private func settings(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, layer: Int = 0)
+        -> PermissionGuidePlacement.OnScreenWindow {
+        .init(owner: "System Settings", layer: layer, bounds: CGRect(x: x, y: y, width: width, height: height))
+    }
+
+    func testPanelSitsBesideSettingsAndStaysOnScreen() throws {
+        XCTAssertEqual(panelFrame([settings(100, 200, 720, 620)])?.minX, 820)
+        XCTAssertEqual(panelFrame([settings(800, 200, 720, 620)])?.maxX, 800)
+        let wide = try XCTUnwrap(panelFrame([settings(100, 0, 1450, 300)]))
+        XCTAssertEqual(wide.minX, 100)
+        XCTAssertEqual(wide.minY, 0)
+        XCTAssertNil(panelFrame([.init(owner: "TextEdit", bounds: CGRect(x: 0, y: 0, width: 700, height: 700))]))
+    }
+
+    func testPanelStaysVisibleBesideDialogsAndNeverCoversThem() throws {
+        let main = settings(300, 200, 740, 690)
+        // The small choice between single apps and all apps, the tall warning, and the menu of the + button.
+        for dialog in [settings(440, 400, 460, 300), settings(400, 100, 540, 774),
+                       settings(500, 300, 240, 120, layer: 101)] {
+            for width in [1600, 1366, 1100] as [CGFloat] {
+                let frame = try XCTUnwrap(panelFrame([dialog, main], width: width), "\(dialog) \(width)")
+                XCTAssertFalse(frame.intersects(dialog.bounds), "\(dialog) \(width)")
+            }
         }
-        XCTAssertEqual(frame(CGRect(x: 100, y: 200, width: 720, height: 620)).minX, 820)
-        XCTAssertEqual(frame(CGRect(x: 800, y: 200, width: 720, height: 620)).maxX, 800)
-        let wide = CGRect(x: 100, y: 0, width: 1450, height: 300)
-        XCTAssertEqual(frame(wide).minX, wide.minX)
-        XCTAssertTrue(area.contains(frame(wide)))
+    }
+
+    func testPanelMakesWayForAPasswordPromptOrHides() throws {
+        let main = settings(100, 200, 720, 620)
+        func prompt(_ rect: CGRect) -> PermissionGuidePlacement.OnScreenWindow {
+            .init(owner: "SecurityAgent", bounds: rect)
+        }
+        let beside = CGRect(x: 830, y: 400, width: 280, height: 320)
+        XCTAssertFalse(try XCTUnwrap(panelFrame([prompt(beside), main])).intersects(beside))
+        XCTAssertNil(panelFrame([prompt(CGRect(x: 0, y: 0, width: 1600, height: 1000)), main]))
     }
 
     /// Set SPECTRE_GUIDE_PREVIEW_DIR to write the cards as PNG files for a look by eye.
@@ -129,57 +158,6 @@ final class PermissionGuideTests: XCTestCase {
                 ownerName: "TextEdit",
                 ownerPID: nil
             )
-        )
-    }
-
-    func testShouldYieldToSystemUIForAuthAndSettingsSheets() {
-        let main = PermissionGuidePlacement.OnScreenWindow(
-            owner: "System Settings",
-            name: "Screen & System Audio Recording",
-            layer: 0,
-            bounds: CGRect(x: 400, y: 200, width: 720, height: 620)
-        )
-        // Alone: no yield.
-        XCTAssertFalse(
-            PermissionGuidePlacement.shouldYieldToSystemUI(windows: [main])
-        )
-        // Touch ID / SecurityAgent sheet.
-        let security = PermissionGuidePlacement.OnScreenWindow(
-            owner: "SecurityAgent",
-            layer: 0,
-            bounds: CGRect(x: 500, y: 300, width: 280, height: 320)
-        )
-        XCTAssertTrue(
-            PermissionGuidePlacement.shouldYieldToSystemUI(windows: [main, security])
-        )
-        // Settings-owned quit/reopen style dialog (smaller secondary window).
-        let quitDialog = PermissionGuidePlacement.OnScreenWindow(
-            owner: "System Settings",
-            name: "",
-            layer: 0,
-            bounds: CGRect(x: 520, y: 340, width: 360, height: 220)
-        )
-        XCTAssertTrue(
-            PermissionGuidePlacement.shouldYieldToSystemUI(windows: [main, quitDialog])
-        )
-        // Elevated layer Settings surface.
-        let sheet = PermissionGuidePlacement.OnScreenWindow(
-            owner: "System Settings",
-            layer: 8,
-            bounds: CGRect(x: 500, y: 300, width: 400, height: 250)
-        )
-        XCTAssertTrue(
-            PermissionGuidePlacement.shouldYieldToSystemUI(windows: [main, sheet])
-        )
-        // Unrelated app with "quit" in the title must not hide the guide.
-        let randomQuitDoc = PermissionGuidePlacement.OnScreenWindow(
-            owner: "TextEdit",
-            name: "Untitled — quit notes",
-            layer: 0,
-            bounds: CGRect(x: 100, y: 100, width: 400, height: 300)
-        )
-        XCTAssertFalse(
-            PermissionGuidePlacement.shouldYieldToSystemUI(windows: [main, randomQuitDoc])
         )
     }
 }
