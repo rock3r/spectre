@@ -82,7 +82,7 @@ internal data class AppSessionWindowList(
     val notes: List<String>,
 )
 
-private const val PIN_TIMEOUT_MS: Long = 5_000L
+private const val START_TIMEOUT_MS: Long = 5_000L
 private const val WINDOWS_TIMEOUT_MS: Long = 5_000L
 private const val RESPONSE_GRACE_MS: Long = 250L
 private const val CLOSE_WAIT_MS: Long = 250L
@@ -99,8 +99,8 @@ internal class HelperSessionAppSessionBackend(
     private val command: (Path) -> List<String> = {
         listOf(it.toString(), "accessibility-session")
     },
-    /** Covers the helper's own startup too, because the first call starts it. */
-    private val pinTimeoutMs: Long = PIN_TIMEOUT_MS,
+    /** For `pin` and `apps`, which can be the first call and then also start the helper. */
+    private val startTimeoutMs: Long = START_TIMEOUT_MS,
     private val windows: Boolean =
         System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true),
 ) : AppSessionBackend {
@@ -123,7 +123,7 @@ internal class HelperSessionAppSessionBackend(
                     put("op", "pin")
                     put("pid", pid)
                 },
-                pinTimeoutMs,
+                startTimeoutMs,
             )
         return when {
             isSuccess(envelope) -> {
@@ -213,7 +213,7 @@ internal class HelperSessionAppSessionBackend(
                     put("id", nextRequestId.incrementAndGet())
                     put("op", "apps")
                 },
-                WINDOWS_TIMEOUT_MS,
+                startTimeoutMs,
             )
         if (!isSuccess(envelope)) throw errorFrom(envelope)
         val apps =
