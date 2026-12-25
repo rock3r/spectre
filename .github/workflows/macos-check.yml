@@ -110,7 +110,7 @@ jobs:
           print("tests", suite.get("tests"), "failures", suite.get("failures"), "skipped", skipped)
           expected = ["a covered window of an app that cannot draw is never captured black()"]
           bad = int(suite.get("failures")) + int(suite.get("errors"))
-          raise SystemExit(0 if int(suite.get("tests")) == 4 and not bad and skipped == expected else 1)
+          raise SystemExit(0 if int(suite.get("tests")) == 5 and not bad and skipped == expected else 1)
           PY
 
       - name: Set up Rust (for the AccessKit fixture)
