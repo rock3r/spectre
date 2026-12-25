@@ -65,7 +65,8 @@ enum PermissionGuideCopy {
     static func steps(_ permission: GuidedPermission, perApp: Bool) -> [PermissionGuideStep] {
         guard permission == .accessibility, perApp else {
             return [.init(title: "Turn on this switch",
-                          hint: "Not in the list? Click + below it and choose \(helperName).",
+                          hint: "Not in the list? Close any older permission message from macOS first. "
+                              + "Or click + below the list and choose \(helperName).",
                           sample: .helperSwitch)]
         }
         return [

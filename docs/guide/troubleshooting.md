@@ -637,7 +637,9 @@ Look for patterns such as `Sandbox: java(...) deny(1) mach-lookup`,
   can only use the apps you add there and the guide does not count that as done. An app that is
   not allowed gives `permission-missing`. Open a new session after you change this.
 - **macOS leaves its own permission message open.** The message from macOS stays after you have
-  given the permission. Spectre cannot close it; you can.
+  given the permission. Spectre cannot close it; you can. macOS shows these messages one at a
+  time, and adds an app to the Screen Recording list only when its message appears. So if Spectre
+  Capture Helper is not in the list, close the older message first.
 - **Settings row should say Spectre Capture Helper.** A Terminal/IntelliJ/java row identifies
   the spawning app.
   If only the spawning app appears, upgrade Spectre and unset

@@ -71,6 +71,11 @@ before pointing at TCC. For `AutoRecorder.startRegion`, `RecordingOptions.screen
 display `0` is primary, then remaining displays sorted by frame `minX`/`minY` (legacy `FfmpegRecorder` callers still use
 avfoundation ordering).
 
+A human at the Mac runs
+`spectre permissions request`: it opens System Settings and shows numbered steps for Screen Recording, then Accessibility
+(only app sessions need it). On macOS 27.3 and later the second one is **Override System Protections** for Spectre Capture
+Helper; with single apps chosen instead, any other app gives `permission-missing`.
+
 ## Video recording — `AutoRecorder`
 
 | Platform | `startWindow` | `startRegion` |
