@@ -110,7 +110,7 @@ class AppSessionBackendTest {
             HelperSessionAppSessionBackend(
                 helperExecutable = { Path.of("fixture") },
                 command = { fixtureCommand("silent") },
-                pinTimeoutMs = 50,
+                startTimeoutMs = 50,
                 windows = true,
             )
 
@@ -241,7 +241,7 @@ class AppSessionBackendTest {
             helperExecutable = { Path.of("fixture") },
             command = { fixtureCommand(mode) },
             // The fixture is a JVM, which can take over 5 s to start on a busy Windows runner.
-            pinTimeoutMs = 60_000,
+            startTimeoutMs = 60_000,
         )
 
     private fun fixtureCommand(vararg args: String): List<String> =

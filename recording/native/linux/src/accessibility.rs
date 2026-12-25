@@ -24,6 +24,9 @@ const STATUS_RESTORE_TIMEOUT: Duration = Duration::from_millis(100);
 const STATUS_RESTORE_BUDGET: Duration = Duration::from_millis(200);
 // AT-SPI has no registration-complete signal after IsEnabled changes.
 const REGISTRY_SETTLE_TIME: Duration = Duration::from_millis(300);
+/// How long an app may take to show the effect of an action, as in the macOS helper.
+const ACTION_SETTLE_TIME: Duration = Duration::from_millis(500);
+const ACTION_SETTLE_POLL: Duration = Duration::from_millis(20);
 const REGISTRY_POLL_TIME: Duration = Duration::from_millis(20);
 const ROOT_READ_ATTEMPTS: usize = 3;
 const ATSPI_ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -997,11 +1000,11 @@ fn run_atspi_action(
                     ActionStop::Error("invalid-request", "set-value needs a numeric value".into())
                 })?;
                 write_current_value(&bus, address, requested, deadline)?;
-                Ok(observed_when(
+                Ok(observed_when(settled(deadline, || {
                     read_value(&bus, address, "CurrentValue", deadline)
                         .ok()
-                        .map(|after| same_number(after, requested)),
-                ))
+                        .map(|after| same_number(after, requested))
+                })))
             } else {
                 Err(unsupported())
             }
@@ -1033,6 +1036,19 @@ fn observed_when(matched: Option<bool>) -> &'static str {
     }
 }
 
+/// Reads until the change shows, a read fails, or the settle time is over. An app can apply an
+/// action after it has answered the call.
+fn settled(deadline: Instant, mut read: impl FnMut() -> Option<bool>) -> Option<bool> {
+    let until = deadline.min(Instant::now() + ACTION_SETTLE_TIME);
+    loop {
+        let matched = read();
+        if matched != Some(false) || Instant::now() >= until {
+            return matched;
+        }
+        std::thread::sleep(ACTION_SETTLE_POLL);
+    }
+}
+
 fn same_number(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-9 * left.abs().max(right.abs()).max(1.0)
 }
@@ -1060,11 +1076,11 @@ fn state_effect(
     wanted: bool,
     deadline: Instant,
 ) -> &'static str {
-    observed_when(
+    observed_when(settled(deadline, || {
         read_states(bus, address, deadline)
             .ok()
-            .map(|states| has_state(&states, state) == wanted),
-    )
+            .map(|states| has_state(&states, state) == wanted)
+    }))
 }
 
 fn set_text(
@@ -1078,14 +1094,16 @@ fn set_text(
         .map_err(|e| action_stop(&e, deadline))?;
     require_accepted(accepted)?;
     // Read Text directly: snapshot values drop empty text, which is a valid result here.
-    let after = action_proxy(bus, address, deadline)
-        .ok()
-        .and_then(|proxy| {
-            proxy
-                .method_call::<(String,), _, _, _>(ATSPI_TEXT, "GetText", (0i32, -1i32))
-                .ok()
-        })
-        .map(|(after,)| after == text);
+    let after = settled(deadline, || {
+        action_proxy(bus, address, deadline)
+            .ok()
+            .and_then(|proxy| {
+                proxy
+                    .method_call::<(String,), _, _, _>(ATSPI_TEXT, "GetText", (0i32, -1i32))
+                    .ok()
+            })
+            .map(|(after,)| after == text)
+    });
     Ok(observed_when(after))
 }
 
@@ -1104,11 +1122,11 @@ fn step_value(
         return Err(ActionStop::Outcome("none", "not-checked"));
     }
     write_current_value(bus, address, next, deadline)?;
-    Ok(observed_when(
+    Ok(observed_when(settled(deadline, || {
         read_value(bus, address, "CurrentValue", deadline)
             .ok()
-            .map(|after| if increment { after > current } else { after < current }),
-    ))
+            .map(|after| if increment { after > current } else { after < current })
+    })))
 }
 
 fn stepped_value(current: f64, minimum: f64, maximum: f64, step: f64, increment: bool) -> f64 {
@@ -3089,9 +3107,31 @@ fn empty_snapshot() -> Snapshot {
     }
 }
 fn now() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    utc_timestamp(since_epoch)
+}
+
+/// RFC 3339 in UTC with milliseconds.
+fn utc_timestamp(since_epoch: std::time::Duration) -> String {
+    let seconds = since_epoch.as_secs() as nix::libc::time_t;
+    // SAFETY: `tm` is plain data, for which all zeros is valid, and `gmtime_r` writes only to it.
+    let utc = unsafe {
+        let mut utc: nix::libc::tm = std::mem::zeroed();
+        nix::libc::gmtime_r(&seconds, &mut utc);
+        utc
+    };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        utc.tm_year + 1900,
+        utc.tm_mon + 1,
+        utc.tm_mday,
+        utc.tm_hour,
+        utc.tm_min,
+        utc.tm_sec,
+        since_epoch.subsec_millis()
+    )
 }
 fn segment(id: Option<&str>, index: usize, duplicate: bool) -> String {
     if duplicate || id.is_none() {
@@ -3343,6 +3383,20 @@ mod tests {
         let mut message = Message::new_signal("/test", "org.example.Test", "Reply").unwrap();
         message.append_all(value);
         message
+    }
+
+    #[test]
+    fn timestamps_are_utc_with_milliseconds() {
+        for (millis, expected) in [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (951_827_696_007, "2000-02-29T12:34:56.007Z"),
+            (1_798_761_599_999, "2026-12-31T23:59:59.999Z"),
+        ] {
+            assert_eq!(
+                utc_timestamp(std::time::Duration::from_millis(millis)),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -4808,6 +4862,25 @@ mod tests {
         assert_eq!(observed_when(Some(true)), "observed");
         assert_eq!(observed_when(Some(false)), "not-observed");
         assert_eq!(observed_when(None), "not-checked");
+    }
+
+    #[test]
+    fn a_change_the_app_applies_late_is_observed() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut reads = [Some(false), Some(false), Some(true)].into_iter();
+        assert_eq!(settled(deadline, || reads.next().unwrap()), Some(true));
+
+        let mut reads = 0;
+        let failed = settled(deadline, || {
+            reads += 1;
+            None
+        });
+        assert_eq!((failed, reads), (None, 1));
+
+        let started = Instant::now();
+        assert_eq!(settled(deadline, || Some(false)), Some(false));
+        assert!(started.elapsed() >= ACTION_SETTLE_TIME);
+        assert_eq!(settled(Instant::now(), || Some(false)), Some(false));
     }
 
     #[test]
