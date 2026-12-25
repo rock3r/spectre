@@ -281,7 +281,7 @@ final class AccessibilitySnapshotTests: XCTestCase {
 
     /// Reads the given node counts in turn, on a clock that only the reads and waits move.
     private func settle(_ counts: [Int], readTime: TimeInterval = 0.05, timeout: TimeInterval = 8,
-                        failAt: Int? = nil) throws -> (nodes: Int, reads: Int, notes: [String]) {
+                        failAt: ClosedRange<Int>? = nil) throws -> (nodes: Int, reads: Int, notes: [String]) {
         var clock = Date(timeIntervalSince1970: 0)
         var reads = 0
         let deadline = clock.addingTimeInterval(timeout)
@@ -290,7 +290,7 @@ final class AccessibilitySnapshotTests: XCTestCase {
                 let count = counts[min(reads, counts.count - 1)]
                 reads += 1
                 clock.addTimeInterval(readTime)
-                if reads == failAt { throw AccessibilityCaptureError.noAccessibilityTree("gone") }
+                if failAt?.contains(reads) == true { throw AccessibilityCaptureError.noAccessibilityTree("gone") }
                 if clock >= limit { throw AccessibilityCaptureError.timeout(nil) }
                 let children = (0..<count).map { SyntheticAccessibilityNode.node(id: "n\($0)") }
                 return try AccessibilitySnapshotBuilder.capture(
@@ -345,8 +345,26 @@ final class AccessibilitySnapshotTests: XCTestCase {
     }
 
     func testSettlingReportsErrors() {
-        XCTAssertThrowsError(try settle([5], failAt: 1))
-        XCTAssertThrowsError(try settle([5], failAt: 2))
+        XCTAssertThrowsError(try settle([5], failAt: 1...1))
+        XCTAssertThrowsError(try settle([5], failAt: 2...200))
+    }
+
+    func testATreeReplacedDuringARereadIsReadAgain() throws {
+        let result = try settle([5, 131], failAt: 2...3)
+        XCTAssertEqual(result.nodes, 131)
+        XCTAssertEqual(result.notes, [])
+    }
+
+    func testAFailedQueryAtTheDeadlineIsATimeout() {
+        let now = Date()
+        func failure(_ error: AXError, deadline: Date) -> AccessibilityCaptureError {
+            AccessibilityReadFailure.error(for: error, deadline: deadline, now: now, message: "none")
+        }
+        guard case .timeout = failure(.cannotComplete, deadline: now) else { return XCTFail("not a timeout") }
+        guard case .noAccessibilityTree = failure(.cannotComplete, deadline: now.addingTimeInterval(1))
+        else { return XCTFail("not a missing tree") }
+        guard case .permissionMissing = failure(.apiDisabled, deadline: now)
+        else { return XCTFail("not a missing permission") }
     }
 
     func testOnlyAReadAfterAPauseSettles() {

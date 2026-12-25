@@ -400,6 +400,15 @@ enum AccessibilityNativeTraversal {
     }
 }
 
+enum AccessibilityReadFailure {
+    /// A query that runs out of time fails with a general error, so the deadline decides.
+    static func error(for error: AXError, deadline: Date, now: Date = Date(), message: String)
+        -> AccessibilityCaptureError {
+        if error == .apiDisabled { return .permissionMissing }
+        return now >= deadline ? .timeout(nil) : .noAccessibilityTree(message)
+    }
+}
+
 private final class AXAccessibilityTree: AccessibilityTree {
     let windows: [AccessibilityWindowSnapshot]; let roots: [LoadedAccessibilityNode]
     let trailingTruncation: TraversalTruncation?
@@ -454,10 +463,10 @@ private final class AXAccessibilityTree: AccessibilityTree {
         let app = AXUIElementCreateApplication(pid)
         var raw: CFTypeRef?
         let windowsError = try copyAttribute(app, kAXWindowsAttribute, deadline: deadline, value: &raw)
-        if windowsError == .apiDisabled { throw AccessibilityCaptureError.permissionMissing }
-        guard windowsError == .success,
-              let axWindows = raw as? [AXUIElement] else {
-            throw AccessibilityCaptureError.noAccessibilityTree("target has no accessibility windows") }
+        guard windowsError == .success, let axWindows = raw as? [AXUIElement] else {
+            throw AccessibilityReadFailure.error(for: windowsError, deadline: deadline,
+                                                 message: "target has no accessibility windows")
+        }
         guard let title = requestedTitle else { return axWindows }
         var identities: [AccessibilityWindowIdentity] = []
         for window in axWindows {
@@ -521,10 +530,8 @@ private final class AXAccessibilityTree: AccessibilityTree {
         }
         let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &copied)
         guard error == .success, let values = copied as? [Any], values.count == names.count else {
-            if error == .apiDisabled { throw AccessibilityCaptureError.permissionMissing }
-            if Date() >= deadline { throw AccessibilityCaptureError.timeout(nil) }
-            throw AccessibilityCaptureError.noAccessibilityTree(
-                "AX attribute read failed (\(error.rawValue))")
+            throw AccessibilityReadFailure.error(for: error, deadline: deadline,
+                                                 message: "AX attribute read failed (\(error.rawValue))")
         }
         return values
     }
@@ -550,15 +557,27 @@ enum AccessibilityTreeSettler {
         var latest = try read(deadline)
         let until = min(deadline, now().addingTimeInterval(budget))
         var isFirst = true
+        var failure: AccessibilityCaptureError?
         while now().addingTimeInterval(pause) < until {
             sleep(pause)
             let next: AccessibilitySnapshot
-            do { next = try read(until) } catch AccessibilityCaptureError.timeout { break }
+            do {
+                next = try read(until)
+                failure = nil
+            } catch AccessibilityCaptureError.timeout {
+                break
+            } catch let error as AccessibilityCaptureError {
+                // An app that replaces its tree during a read invalidates the old elements.
+                guard case .noAccessibilityTree = error else { throw error }
+                failure = error
+                continue
+            }
             // Names and values can change all the time, for example in a clock. The structure settles.
             if !isFirst, next.nodes.map(\.key) == latest.nodes.map(\.key) { return next }
             isFirst = false
             latest = next
         }
+        if let failure { throw failure }
         latest.notes.append(unsettledNote)
         return latest
     }
