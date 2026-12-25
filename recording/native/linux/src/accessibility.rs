@@ -3089,9 +3089,31 @@ fn empty_snapshot() -> Snapshot {
     }
 }
 fn now() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    utc_timestamp(since_epoch)
+}
+
+/// RFC 3339 in UTC with milliseconds.
+fn utc_timestamp(since_epoch: std::time::Duration) -> String {
+    let seconds = since_epoch.as_secs() as nix::libc::time_t;
+    // SAFETY: `tm` is plain data, for which all zeros is valid, and `gmtime_r` writes only to it.
+    let utc = unsafe {
+        let mut utc: nix::libc::tm = std::mem::zeroed();
+        nix::libc::gmtime_r(&seconds, &mut utc);
+        utc
+    };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        utc.tm_year + 1900,
+        utc.tm_mon + 1,
+        utc.tm_mday,
+        utc.tm_hour,
+        utc.tm_min,
+        utc.tm_sec,
+        since_epoch.subsec_millis()
+    )
 }
 fn segment(id: Option<&str>, index: usize, duplicate: bool) -> String {
     if duplicate || id.is_none() {
@@ -3343,6 +3365,20 @@ mod tests {
         let mut message = Message::new_signal("/test", "org.example.Test", "Reply").unwrap();
         message.append_all(value);
         message
+    }
+
+    #[test]
+    fn timestamps_are_utc_with_milliseconds() {
+        for (millis, expected) in [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (951_827_696_007, "2000-02-29T12:34:56.007Z"),
+            (1_798_761_599_999, "2026-12-31T23:59:59.999Z"),
+        ] {
+            assert_eq!(
+                utc_timestamp(std::time::Duration::from_millis(millis)),
+                expected
+            );
+        }
     }
 
     #[test]
