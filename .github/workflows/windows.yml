@@ -231,3 +231,12 @@ jobs:
         if: cancelled() || failure()
         shell: bash
         run: bash .github/scripts/dump-jvm-stacks.sh
+
+      - name: Upload test results
+        # The console shows only the exception type; the message is in the JUnit XML.
+        if: cancelled() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-windows-test-results
+          path: "**/build/test-results/**/*.xml"
+          if-no-files-found: ignore
