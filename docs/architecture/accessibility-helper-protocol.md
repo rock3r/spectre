@@ -136,6 +136,11 @@ apps or of single apps, and `AXIsProcessTrusted()` is true as soon as any one ap
 reader names the target app (`AXTrustedCheckOptionTargetBundleIdentifier`). An app without a bundle
 identifier cannot be allowed by itself, so it needs control of all apps
 (`kAXTrustedCheckTargetAllApplications`), which is also what the permission guide asks for.
+`kAXErrorAPIDisabled` counts as a missing permission too. In all these cases the reader returns
+`permission-missing` with the System Settings link. It runs inside the signed
+**Spectre Capture Helper.app**, so TCC grants belong to that exact signed app identity, not Terminal
+or a copied Swift executable. It sets `AXUIElementSetMessagingTimeout`, uses
+`AXUIElementCopyMultipleAttributeValues` for batch reads, and maps `AXIdentifier` to `id`.
 
 AX bounds are screen coordinates. `onScreen` is nevertheless computed geometrically because AX can
 return scrolled nodes far outside the window. A popover exposed as an `AXDialog` remains in its
