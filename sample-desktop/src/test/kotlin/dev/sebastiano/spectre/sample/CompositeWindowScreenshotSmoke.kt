@@ -47,6 +47,7 @@ private fun runSmoke() {
     val windows = openWindows()
     try {
         Thread.sleep(WINDOW_SETTLE_MS)
+        if (isLinux) placeWindows(windows)
         if (isLinux) awaitPainted(windows)
         val automator = ComposeAutomator.inProcess()
         automator.refreshWindows()
@@ -99,6 +100,30 @@ private fun runSmoke() {
             windows.dialog.dispose()
             windows.owner.dispose()
         }
+    }
+}
+
+/**
+ * Without a window manager, AWT sometimes keeps reporting 0,0 for a window that X shows at the
+ * requested place. Moving the window again corrects what AWT reports.
+ */
+private fun placeWindows(windows: SmokeWindows) {
+    val dialogLocation = Point(OWNER_X + DIALOG_OFFSET_X, OWNER_Y + DIALOG_OFFSET_Y)
+    val wanted = listOf(windows.owner to Point(OWNER_X, OWNER_Y), windows.dialog to dialogLocation)
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PLACE_TIMEOUT_SECONDS)
+    while (true) {
+        val misplaced = wanted.filter { (window, location) -> window.location != location }
+        if (misplaced.isEmpty()) return
+        check(System.nanoTime() < deadline) {
+            "AWT reports the wrong position: " +
+                misplaced.joinToString { (window, location) ->
+                    "expected $location, got ${window.location}"
+                }
+        }
+        SwingUtilities.invokeAndWait {
+            misplaced.forEach { (window, location) -> window.location = location }
+        }
+        Thread.sleep(PAINT_POLL_MS)
     }
 }
 
@@ -208,6 +233,7 @@ private const val OWNER_SAMPLE_X = 80
 private const val OWNER_SAMPLE_Y = 100
 private const val COLOR_DISTANCE_TOLERANCE = 30
 private const val WINDOW_SETTLE_MS = 1_000L
+private const val PLACE_TIMEOUT_SECONDS = 10L
 private const val PAINT_TIMEOUT_SECONDS = 20L
 private const val PAINT_POLL_MS = 50L
 private val isLinux = System.getProperty("os.name").startsWith("Linux")

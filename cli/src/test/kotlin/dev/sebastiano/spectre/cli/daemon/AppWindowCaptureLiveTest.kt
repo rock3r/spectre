@@ -20,8 +20,7 @@ import org.junit.jupiter.api.condition.OS
 /**
  * Takes real stills and a recording of the windows of another process through the packaged helper.
  *
- * No test here reads an accessibility tree, so a pass shows that capture works without one. It
- * needs a desktop that allows screen capture, so it is skipped without
+ * It needs a desktop that allows screen capture, so it is skipped without
  * `-Dspectre.app.capture.live=true`.
  */
 class AppWindowCaptureLiveTest {
@@ -58,30 +57,7 @@ class AppWindowCaptureLiveTest {
     fun `a covered window is recorded without the window above it`() {
         withFixture { session ->
             val covered = session.windows(SHARED_TITLE).single { session.awaitStill(it) == "red" }
-            val directory = Files.createTempDirectory("app-window-recording-")
-            try {
-                val output = directory.resolve("window.mp4")
-                val started =
-                    session.handle(
-                        DaemonRequest.StartRecording(
-                            session.sessionId,
-                            windowIndex = covered.index,
-                            outputPath = output.toString(),
-                        )
-                    )
-                assertIs<DaemonResponse.RecordingStarted>(started, "$started")
-                Thread.sleep(RECORDING_MS)
-                val stopped = session.handle(DaemonRequest.StopRecording(session.sessionId))
-                assertIs<DaemonResponse.RecordingStopped>(stopped, "$stopped")
-
-                val frames = decodeFrames(output, directory)
-                assertTrue(frames.isNotEmpty(), "the recording has no frames")
-                // The first and last frame, so a cover that shows up later is found as well.
-                assertEquals("red", dominantColour(frames.first()), "first frame")
-                assertEquals("red", dominantColour(frames.last()), "last frame")
-            } finally {
-                directory.toFile().deleteRecursively()
-            }
+            assertRecordedRed(session, covered)
         }
     }
 
@@ -112,6 +88,62 @@ class AppWindowCaptureLiveTest {
         }
     }
 
+    @Test
+    @EnabledOnOs(OS.MAC)
+    fun `a window without an accessibility tree is captured and recorded`() {
+        withFixture(command = ::noTreeFixture, titles = listOf(NO_TREE_TITLE)) { session ->
+            val tree =
+                session.handle(DaemonRequest.AccessibilityTree(sessionId = session.sessionId))
+            val error = assertIs<DaemonResponse.AccessibilityErrorResult>(tree, "$tree").error
+            assertEquals(AccessibilityErrorCode.NoAccessibilityTree, error.code)
+
+            val window = session.windows(NO_TREE_TITLE).single()
+            assertEquals("red", session.awaitStill(window))
+            assertRecordedRed(session, window)
+        }
+    }
+
+    private fun assertRecordedRed(session: CaptureSession, window: AppWindowSummary) {
+        val directory = Files.createTempDirectory("app-window-recording-")
+        try {
+            val output = directory.resolve("window.mp4")
+            val started =
+                session.handle(
+                    DaemonRequest.StartRecording(
+                        session.sessionId,
+                        windowIndex = window.index,
+                        outputPath = output.toString(),
+                    )
+                )
+            assertIs<DaemonResponse.RecordingStarted>(started, "$started")
+            Thread.sleep(RECORDING_MS)
+            val stopped = session.handle(DaemonRequest.StopRecording(session.sessionId))
+            assertIs<DaemonResponse.RecordingStopped>(stopped, "$stopped")
+
+            val frames = decodeFrames(output, directory)
+            assertTrue(frames.isNotEmpty(), "the recording has no frames")
+            // The first and last frame, so a cover that shows up later is found as well.
+            assertEquals("red", dominantColour(frames.first()), "first frame")
+            assertEquals("red", dominantColour(frames.last()), "last frame")
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    private fun noTreeFixture(): List<String> {
+        val directory = Files.createTempDirectory("no-tree-window-")
+        directory.toFile().deleteOnExit()
+        val executable = directory.resolve("no-tree-window")
+        executable.toFile().deleteOnExit()
+        val compiler =
+            ProcessBuilder("swiftc", "-o", "$executable", "src/test/swift/NoTreeWindow.swift")
+                .redirectErrorStream(true)
+                .start()
+        val output = compiler.inputReader().readText()
+        assertEquals(0, compiler.waitFor(), output)
+        return listOf(executable.toString())
+    }
+
     private fun decodeFrames(video: Path, directory: Path): List<BufferedImage> {
         val decoder =
             ProcessBuilder(
@@ -132,15 +164,20 @@ class AppWindowCaptureLiveTest {
             .map { ImageIO.read(it.toFile()) }
     }
 
-    private fun withFixture(block: (CaptureSession) -> Unit) {
+    private fun withFixture(
+        command: () -> List<String> = ::swingFixture,
+        titles: List<String> = listOf(COVER_TITLE, SHARED_TITLE, SHARED_TITLE),
+        block: (CaptureSession) -> Unit,
+    ) {
         assumeTrue(
             System.getProperty("spectre.app.capture.live").toBoolean(),
             "Requires -Dspectre.app.capture.live=true and a desktop that allows screen capture",
         )
-        CaptureSession().use(block)
+        CaptureSession(command(), titles).use(block)
     }
 }
 
+private const val NO_TREE_TITLE = "Spectre no tree"
 private const val RECORDING_MS = 2_000L
 private const val PAINT_WAIT_MS = 15_000L
 private const val COLOUR_MARGIN = 100
@@ -156,18 +193,20 @@ private fun dominantColour(image: BufferedImage): String? {
     return first.first.takeIf { first.second - second.second >= COLOUR_MARGIN }
 }
 
-private class CaptureSession : AutoCloseable {
+private fun swingFixture(): List<String> =
+    listOf(
+        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+        // With Direct3D, Swing windows can stay white on screen on some Windows machines.
+        "-Dsun.java2d.d3d=false",
+        "-cp",
+        System.getProperty("java.class.path"),
+        "dev.sebastiano.spectre.cli.daemon.AppWindowCaptureFixture",
+    )
+
+private class CaptureSession(command: List<String>, private val titles: List<String>) :
+    AutoCloseable {
     private val fixture: Process =
-        ProcessBuilder(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                // With Direct3D, Swing windows can stay white on screen on some Windows machines.
-                "-Dsun.java2d.d3d=false",
-                "-cp",
-                System.getProperty("java.class.path"),
-                "dev.sebastiano.spectre.cli.daemon.AppWindowCaptureFixture",
-            )
-            .redirectError(ProcessBuilder.Redirect.INHERIT)
-            .start()
+        ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start()
     private val registry = DaemonSessionRegistry()
     val sessionId: String
 
@@ -197,12 +236,11 @@ private class CaptureSession : AutoCloseable {
 
     /** The system can list a window some time after the toolkit has shown it. */
     private fun awaitWindows() {
-        val expected = listOf(COVER_TITLE, SHARED_TITLE, SHARED_TITLE)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PAINT_WAIT_MS)
         while (true) {
-            val titles = windows().mapNotNull { it.title }.sorted()
-            if (titles == expected) return
-            check(System.nanoTime() < deadline) { "expected $expected, listed $titles" }
+            val listed = windows().mapNotNull { it.title }.sorted()
+            if (listed == titles) return
+            check(System.nanoTime() < deadline) { "expected $titles, listed $listed" }
             Thread.sleep(100)
         }
     }

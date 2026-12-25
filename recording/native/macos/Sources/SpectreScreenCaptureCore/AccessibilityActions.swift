@@ -105,10 +105,16 @@ enum AccessibilityActionRunner {
         guard let value else {
             throw AccessibilityActionError.invalidRequest("set-value requires a value")
         }
-        // Keep the attribute's own type: a slider rejects or misreads a string.
-        if try element.attribute(kAXValueAttribute) is NSNumber {
+        // Keep the attribute's own type: a slider rejects or misreads a string. A slider that shows
+        // text such as "50%" has a string value, but its numeric range tells it apart.
+        let hasNumber = try element.attribute(kAXValueAttribute) is NSNumber
+        let hasRange = try element.attribute(kAXMaxValueAttribute) is NSNumber
+        if hasNumber || hasRange {
             guard let wanted = Double(value), wanted.isFinite else {
                 throw AccessibilityActionError.invalidRequest("set-value needs a numeric value")
+            }
+            guard hasNumber else {
+                return try set(kAXValueAttribute, to: wanted, on: element, settle: settle) { nil }
             }
             return try set(kAXValueAttribute, to: wanted, on: element, settle: settle) {
                 number(try element.attribute(kAXValueAttribute)).map {

@@ -290,7 +290,8 @@ jobs:
 
       - name: Capture covered and same-titled windows by XID under Xvfb
         # AppWindowCaptureLiveTest skips without its property, so the check below requires that
-        # nothing was skipped. No compositor runs here, which is the hard case for a covered window.
+        # nothing was skipped except the macOS-only case. No compositor runs here, which is the hard
+        # case for a covered window.
         if: always()
         env:
           XDG_SESSION_TYPE: x11
@@ -306,10 +307,11 @@ jobs:
           import xml.etree.ElementTree as ET
           path = "cli/build/test-results/test/TEST-dev.sebastiano.spectre.cli.daemon.AppWindowCaptureLiveTest.xml"
           suite = ET.parse(path).getroot()
-          counts = {key: int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped")}
-          print("tests={tests} failures={failures} errors={errors} skipped={skipped}".format(**counts))
-          bad = counts["failures"] + counts["errors"] + counts["skipped"]
-          raise SystemExit(0 if counts["tests"] and not bad else 1)
+          skipped = [case.get("name") for case in suite.iter("testcase") if case.find("skipped") is not None]
+          print("tests", suite.get("tests"), "failures", suite.get("failures"), "skipped", skipped)
+          expected = ["a window without an accessibility tree is captured and recorded()"]
+          bad = int(suite.get("failures")) + int(suite.get("errors"))
+          raise SystemExit(0 if int(suite.get("tests")) == 5 and not bad and skipped == expected else 1)
           PY
         shell: bash
 

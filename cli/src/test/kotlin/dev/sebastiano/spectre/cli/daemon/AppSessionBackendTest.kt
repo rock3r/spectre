@@ -8,6 +8,7 @@ import dev.sebastiano.spectre.core.app.AppSessionException
 import dev.sebastiano.spectre.core.app.PinnedProcess
 import java.nio.file.Path
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
@@ -101,6 +102,22 @@ class AppSessionBackendTest {
         }
         assertTrue(elapsed < 3.seconds, "timeout took $elapsed")
         assertFailsWith<java.io.IOException> { backend.pin(10) }
+    }
+
+    @Test
+    fun `a helper that never answers names what it needs on Windows`() {
+        val backend =
+            HelperSessionAppSessionBackend(
+                helperExecutable = { Path.of("fixture") },
+                command = { fixtureCommand("silent") },
+                startTimeoutMs = 50,
+                windows = true,
+            )
+
+        val failure = assertFailsWith<HelperSessionTimeoutException> { backend.pin(9) }
+
+        assertContains(failure.message.orEmpty(), "did not answer its first request within 50ms")
+        assertContains(failure.message.orEmpty(), "Windows App Runtime 1.8")
     }
 
     @Test
@@ -224,7 +241,7 @@ class AppSessionBackendTest {
             helperExecutable = { Path.of("fixture") },
             command = { fixtureCommand(mode) },
             // The fixture is a JVM, which can take over 5 s to start on a busy Windows runner.
-            pinTimeoutMs = 60_000,
+            startTimeoutMs = 60_000,
         )
 
     private fun fixtureCommand(vararg args: String): List<String> =

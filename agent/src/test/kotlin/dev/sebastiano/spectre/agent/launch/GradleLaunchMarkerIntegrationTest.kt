@@ -368,7 +368,8 @@ class GradleLaunchMarkerIntegrationTest {
     private data class FixtureReadiness(val pid: Long, val marker: String)
 
     private companion object {
-        val FIXTURE_READY_TIMEOUT: Duration = Duration.ofSeconds(90)
+        // Each fixture has an empty Gradle home, which is slow to fill on a busy Windows runner.
+        val FIXTURE_READY_TIMEOUT: Duration = Duration.ofMinutes(4)
         val MARKER_DISCOVERY_TIMEOUT: Duration = Duration.ofSeconds(15)
         val OWNED_PROCESS_EXIT_TIMEOUT: Duration = Duration.ofSeconds(60)
         const val PROCESS_TRACKING_INTERVAL_MS: Long = 25
