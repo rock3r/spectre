@@ -2,6 +2,7 @@
 
 package dev.sebastiano.spectre.input
 
+import java.net.ConnectException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -32,6 +33,22 @@ class CoordinatorSocketDiscoveryTest {
             Files.deleteIfExists(regularFile)
             Files.deleteIfExists(nestedDirectory)
             Files.deleteIfExists(directory)
+        }
+    }
+
+    @Test
+    fun `a missing endpoint directory means that no coordinator is listening`() {
+        val base = Files.createTempDirectory("spc-missing-")
+        try {
+            val directory = base.resolve("never-created")
+            val endpoint = CoordinatorEndpoint(directory, directory.resolve("input-v1.sock"))
+
+            // The launching provider starts a coordinator only for this exception type.
+            assertFailsWith<ConnectException> {
+                LocalInputCoordinatorClient.connect(endpoint, DesktopResourceKey("test"))
+            }
+        } finally {
+            Files.deleteIfExists(base)
         }
     }
 
