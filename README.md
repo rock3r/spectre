@@ -8,6 +8,9 @@ Spectre is a Kotlin library that automates running Compose Desktop UIs.
 It reads the semantics tree, sends mouse and keyboard events, and records the screen.
 It works with standalone applications and Compose surfaces hosted by IntelliJ or Jewel.
 
+The `spectre` command-line tool can also drive any other desktop app from outside, through its windows and
+OS accessibility tree. See [App sessions](https://spectre.sebastiano.dev/guide/app-sessions/).
+
 `RobotDriver.synthetic()` sends AWT events by default. Pass `RobotDriver()` when a test
 needs real operating system input through `java.awt.Robot`.
 
