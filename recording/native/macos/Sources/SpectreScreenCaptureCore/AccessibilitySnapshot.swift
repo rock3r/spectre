@@ -553,7 +553,7 @@ enum AccessibilityTreeSettler {
         while now().addingTimeInterval(pause) < until {
             sleep(pause)
             let next: AccessibilitySnapshot
-            do { next = try read(deadline) } catch AccessibilityCaptureError.timeout { break }
+            do { next = try read(until) } catch AccessibilityCaptureError.timeout { break }
             // Names and values can change all the time, for example in a clock. The structure settles.
             if !isFirst, next.nodes.map(\.key) == latest.nodes.map(\.key) { return next }
             isFirst = false

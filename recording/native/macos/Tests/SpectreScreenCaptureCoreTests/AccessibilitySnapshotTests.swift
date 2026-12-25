@@ -324,6 +324,26 @@ final class AccessibilitySnapshotTests: XCTestCase {
         XCTAssertEqual(result.notes, [AccessibilityTreeSettler.unsettledNote])
     }
 
+    func testAStalledRereadStopsWithinTheSettlingBudget() throws {
+        var limits: [TimeInterval] = []
+        let start = Date(timeIntervalSince1970: 0)
+        var clock = start
+        let result = try AccessibilityTreeSettler.settle(deadline: start.addingTimeInterval(8),
+            now: { clock }, sleep: { clock.addTimeInterval($0) }) { limit -> AccessibilitySnapshot in
+                limits.append(limit.timeIntervalSince(start))
+                if limits.count > 1 {
+                    clock = limit
+                    throw AccessibilityCaptureError.timeout(nil)
+                }
+                return try AccessibilitySnapshotBuilder.capture(
+                    tree: SyntheticAccessibilityTree(roots: [.node(id: "root")]),
+                    maximumDepth: 8, maximumNodeCount: 10, deadline: .distantFuture)
+            }
+        XCTAssertEqual(limits, [8, 1.5])
+        XCTAssertEqual(result.nodes.count, 1)
+        XCTAssertEqual(result.notes, [AccessibilityTreeSettler.unsettledNote])
+    }
+
     func testSettlingReportsErrors() {
         XCTAssertThrowsError(try settle([5], failAt: 1))
         XCTAssertThrowsError(try settle([5], failAt: 2))
