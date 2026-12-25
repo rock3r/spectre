@@ -133,7 +133,7 @@ struct AccessibilityNodeSnapshot: Codable, Equatable {
 struct AccessibilitySnapshot: Codable, Equatable {
     let schemaVersion = 2; let source = "os-accessibility"; let capturedAt: String
     var windows: [AccessibilityWindowSnapshot]; var nodes: [AccessibilityNodeSnapshot]
-    let notes: [String]
+    var notes: [String]
 }
 enum AccessibilityCaptureError: Error {
     case targetNotFound(String), noAccessibilityTree(String)
@@ -400,6 +400,15 @@ enum AccessibilityNativeTraversal {
     }
 }
 
+enum AccessibilityReadFailure {
+    /// A query that runs out of time fails with a general error, so the deadline decides.
+    static func error(for error: AXError, deadline: Date, now: Date = Date(), message: String)
+        -> AccessibilityCaptureError {
+        if error == .apiDisabled { return .permissionMissing }
+        return now >= deadline ? .timeout(nil) : .noAccessibilityTree(message)
+    }
+}
+
 private final class AXAccessibilityTree: AccessibilityTree {
     let windows: [AccessibilityWindowSnapshot]; let roots: [LoadedAccessibilityNode]
     let trailingTruncation: TraversalTruncation?
@@ -454,10 +463,10 @@ private final class AXAccessibilityTree: AccessibilityTree {
         let app = AXUIElementCreateApplication(pid)
         var raw: CFTypeRef?
         let windowsError = try copyAttribute(app, kAXWindowsAttribute, deadline: deadline, value: &raw)
-        if windowsError == .apiDisabled { throw AccessibilityCaptureError.permissionMissing }
-        guard windowsError == .success,
-              let axWindows = raw as? [AXUIElement] else {
-            throw AccessibilityCaptureError.noAccessibilityTree("target has no accessibility windows") }
+        guard windowsError == .success, let axWindows = raw as? [AXUIElement] else {
+            throw AccessibilityReadFailure.error(for: windowsError, deadline: deadline,
+                                                 message: "target has no accessibility windows")
+        }
         guard let title = requestedTitle else { return axWindows }
         var identities: [AccessibilityWindowIdentity] = []
         for window in axWindows {
@@ -521,12 +530,56 @@ private final class AXAccessibilityTree: AccessibilityTree {
         }
         let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &copied)
         guard error == .success, let values = copied as? [Any], values.count == names.count else {
-            if error == .apiDisabled { throw AccessibilityCaptureError.permissionMissing }
-            if Date() >= deadline { throw AccessibilityCaptureError.timeout(nil) }
-            throw AccessibilityCaptureError.noAccessibilityTree(
-                "AX attribute read failed (\(error.rawValue))")
+            throw AccessibilityReadFailure.error(for: error, deadline: deadline,
+                                                 message: "AX attribute read failed (\(error.rawValue))")
         }
         return values
+    }
+}
+
+/// Some apps build their tree only when something reads it, answer with a placeholder until it is
+/// ready, and drop it again after a pause (Rune: 30 s). This rereads until the tree stops changing.
+enum AccessibilityTreeSettler {
+    static let unsettledNote = "The accessibility tree may be incomplete: Spectre could not confirm that "
+        + "it had stopped changing. Read it again."
+    private static let pause: TimeInterval = 0.1
+    private static let budget: TimeInterval = 1.5
+    private static let readsStayFreshFor: TimeInterval = 5
+
+    static func isNeeded(lastRead: Date?, now: Date = Date()) -> Bool {
+        lastRead.map { now.timeIntervalSince($0) >= readsStayFreshFor } ?? true
+    }
+
+    /// Returns the last successful read. The first one can be a placeholder, so it never counts.
+    static func settle(deadline: Date, now: () -> Date = Date.init,
+                       sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                       read: (Date) throws -> AccessibilitySnapshot) throws -> AccessibilitySnapshot {
+        var latest = try read(deadline)
+        let until = min(deadline, now().addingTimeInterval(budget))
+        var isFirst = true
+        var failure: AccessibilityCaptureError?
+        while now().addingTimeInterval(pause) < until {
+            sleep(pause)
+            let next: AccessibilitySnapshot
+            do {
+                next = try read(until)
+                failure = nil
+            } catch AccessibilityCaptureError.timeout {
+                break
+            } catch let error as AccessibilityCaptureError {
+                // An app that replaces its tree during a read invalidates the old elements.
+                guard case .noAccessibilityTree = error else { throw error }
+                failure = error
+                continue
+            }
+            // Names and values can change all the time, for example in a clock. The structure settles.
+            if !isFirst, next.nodes.map(\.key) == latest.nodes.map(\.key) { return next }
+            isFirst = false
+            latest = next
+        }
+        if let failure { throw failure }
+        latest.notes.append(unsettledNote)
+        return latest
     }
 }
 
@@ -545,10 +598,12 @@ public enum AccessibilitySnapshotCommand {
                     partialSnapshot: nil)), to: stdout); return 0
             }
             let deadline = Date().addingTimeInterval(Double(request.timeoutMs)/1000)
-            let tree = try AXAccessibilityTree(target: request.target, maximumDepth: request.maximumDepth,
-                                                maximumNodeCount: request.maximumNodeCount, deadline: deadline)
-            let snapshot = try AccessibilitySnapshotBuilder.capture(tree: tree, maximumDepth: request.maximumDepth,
-                maximumNodeCount: request.maximumNodeCount, deadline: deadline)
+            let snapshot = try AccessibilityTreeSettler.settle(deadline: deadline) { limit in
+                let tree = try AXAccessibilityTree(target: request.target, maximumDepth: request.maximumDepth,
+                                                   maximumNodeCount: request.maximumNodeCount, deadline: limit)
+                return try AccessibilitySnapshotBuilder.capture(tree: tree, maximumDepth: request.maximumDepth,
+                    maximumNodeCount: request.maximumNodeCount, deadline: limit)
+            }
             write(SuccessEnvelope(snapshot: snapshot), to: stdout); return 0
         } catch let error as AccessibilityCaptureError {
             let payload: AccessibilityErrorPayload
@@ -675,6 +730,7 @@ private final class AccessibilitySessionState {
     var windows: MacAppWindowCatalog?
     var nextSnapshotId: Int64 = Int64(Date().timeIntervalSince1970 * 1_000_000)
     var retained = AccessibilityElementRetention()
+    var lastRead: Date?
 
     func retainSnapshot(_ elements: [String: AnyObject]) -> Int64 {
         let value = nextSnapshotId
@@ -758,6 +814,7 @@ public enum AccessibilitySessionCommand {
             state.pinned?.close()
             state.pinned = next
             state.retained.clear()
+            state.lastRead = nil
             state.windows = MacAppWindowCatalog(pid: pid_t(raw))
             return ["id": id, "ok": true,
                     "pin": ["pid": raw, "startIdentity": next.startIdentity]]
@@ -789,12 +846,21 @@ public enum AccessibilitySessionCommand {
         }
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
         do {
-            let tree = try AXAccessibilityTree(target: .processID(pin.pid),
-                maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: deadline)
+            // Only the elements of the returned read are kept, so rereads do not make older refs stale.
             var elements: [String: AnyObject] = [:]
-            let snapshot = try AccessibilitySnapshotBuilder.capture(tree: tree,
-                maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: deadline,
-                retain: { elements[$0] = $1 })
+            let read = { (limit: Date) throws -> AccessibilitySnapshot in
+                let tree = try AXAccessibilityTree(target: .processID(pin.pid),
+                    maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: limit)
+                var found: [String: AnyObject] = [:]
+                let snapshot = try AccessibilitySnapshotBuilder.capture(tree: tree,
+                    maximumDepth: maximumDepth, maximumNodeCount: maximumNodeCount, deadline: limit,
+                    retain: { found[$0] = $1 })
+                elements = found
+                return snapshot
+            }
+            let snapshot = AccessibilityTreeSettler.isNeeded(lastRead: state.lastRead)
+                ? try AccessibilityTreeSettler.settle(deadline: deadline, read: read) : try read(deadline)
+            state.lastRead = Date()
             guard let encoded = try? JSONEncoder().encode(snapshot),
                   let snapshotObject = try? JSONSerialization.jsonObject(with: encoded) else {
                 return sessionError(id: id, code: "unknown", message: "snapshot could not be encoded")

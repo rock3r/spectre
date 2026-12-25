@@ -275,7 +275,7 @@ private class RootCommand(
             WindowsCommand(request, output),
             TreeCommand(request, output),
             AccessibilityCommand(request, output, errorOutput),
-            FindCommand(request, output),
+            FindCommand(request, output, errorOutput),
             FindByTextCommand(request, output),
             WaitForNodeCommand(request, output),
             WaitUntilGoneCommand(request, output),
@@ -1052,6 +1052,7 @@ private class FocusWindowCommand(
 private class FindCommand(
     private val request: (DaemonRequest) -> DaemonResponse,
     private val output: Appendable,
+    private val errorOutput: Appendable,
 ) : CliktCommand(name = "find") {
     private val sessionId: String by argument()
     private val testTag: String? by argument().optional()
@@ -1118,7 +1119,10 @@ private class FindCommand(
                         )
                     )
             ) {
-                is DaemonResponse.AppNodes -> response.nodes
+                is DaemonResponse.AppNodes -> {
+                    response.notes.forEach { errorOutput.appendLine("notice: $it") }
+                    response.nodes
+                }
                 is DaemonResponse.Error -> throw DaemonCommandException(response)
                 is DaemonResponse.AccessibilityErrorResult ->
                     throw DaemonCommandException(

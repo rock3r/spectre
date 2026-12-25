@@ -700,6 +700,7 @@ public sealed interface DaemonResponse {
     public data class AppNodes(
         public val sessionId: String,
         public val nodes: List<AccessibilityNode>,
+        public val notes: List<String> = emptyList(),
     ) : DaemonResponse
 
     @Serializable

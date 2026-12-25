@@ -37,6 +37,22 @@ class DaemonAppFindTest {
     }
 
     @Test
+    fun `find passes on the notes of the snapshot`() {
+        val registry = registry(notes = listOf("may be incomplete"))
+        val opened = assertIs<DaemonResponse.Opened>(registry.handle(DaemonRequest.Open(44)))
+
+        val found =
+            assertIs<DaemonResponse.AppNodes>(
+                registry.handle(
+                    DaemonRequest.FindAppNode(sessionId = opened.sessionId, id = "none")
+                )
+            )
+
+        assertEquals(emptyList(), found.nodes)
+        assertEquals(listOf("may be incomplete"), found.notes)
+    }
+
+    @Test
     fun `interleaved tree snapshots with the same key carry distinct refs`() {
         val registry = registry()
         val opened = assertIs<DaemonResponse.Opened>(registry.handle(DaemonRequest.Open(44)))
@@ -190,7 +206,7 @@ class DaemonAppFindTest {
         return failure.error.partialSnapshot?.nodes?.map { it.key }
     }
 
-    private fun registry(): DaemonSessionRegistry =
+    private fun registry(notes: List<String> = emptyList()): DaemonSessionRegistry =
         DaemonSessionRegistry(
             hotReloadSessionFactory = { null },
             attachAutomator = { TestDaemonSessionAutomator() },
@@ -217,6 +233,7 @@ class DaemonAppFindTest {
                                         node("w0/root", null, "group", "Root"),
                                         node("w0/opener/0", "opener", "button", "Second"),
                                     ),
+                                notes = notes,
                             )
                         )
                     }

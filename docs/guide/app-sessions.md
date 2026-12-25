@@ -112,6 +112,10 @@ These operations are refused with `unsupported-for-session` or `unsupported-for-
 | Windows | None. An app that runs as administrator cannot be read from a normal session. |
 | Linux | Accessibility must be on in the desktop session. |
 
+On macOS, some apps build their tree only when something reads it, and drop it again after a pause.
+Spectre waits up to 1.5 s, within `--timeout-ms`, for such a tree to stop changing. If it is still changing,
+`a11y tree` and `find` print `notice: The accessibility tree may be incomplete`. Read it again.
+
 On Linux, `a11y tree --allow-accessibility-enable` can switch accessibility on for one read. That is not
 enough for `act`: apps that use AccessKit drop their elements when it is switched off again, and `act`
 fails with `stale-node`. Switch it on for the whole desktop session instead.

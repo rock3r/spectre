@@ -279,6 +279,101 @@ final class AccessibilitySnapshotTests: XCTestCase {
         XCTAssertEqual(error["code"] as? String, "target-not-found")
     }
 
+    /// Reads the given node counts in turn, on a clock that only the reads and waits move.
+    private func settle(_ counts: [Int], readTime: TimeInterval = 0.05, timeout: TimeInterval = 8,
+                        failAt: ClosedRange<Int>? = nil) throws -> (nodes: Int, reads: Int, notes: [String]) {
+        var clock = Date(timeIntervalSince1970: 0)
+        var reads = 0
+        let deadline = clock.addingTimeInterval(timeout)
+        let result = try AccessibilityTreeSettler.settle(deadline: deadline, now: { clock },
+            sleep: { clock.addTimeInterval($0) }) { limit -> AccessibilitySnapshot in
+                let count = counts[min(reads, counts.count - 1)]
+                reads += 1
+                clock.addTimeInterval(readTime)
+                if failAt?.contains(reads) == true { throw AccessibilityCaptureError.noAccessibilityTree("gone") }
+                if clock >= limit { throw AccessibilityCaptureError.timeout(nil) }
+                let children = (0..<count).map { SyntheticAccessibilityNode.node(id: "n\($0)") }
+                return try AccessibilitySnapshotBuilder.capture(
+                    tree: SyntheticAccessibilityTree(roots: [.node(id: "root", children: children)]),
+                    maximumDepth: 8, maximumNodeCount: 1_000, deadline: .distantFuture)
+            }
+        return (result.nodes.count - 1, reads, result.notes)
+    }
+
+    func testSettlingSkipsThePlaceholderTree() throws {
+        let result = try settle([5, 130, 131, 131])
+        XCTAssertEqual(result.nodes, 131)
+        XCTAssertEqual(result.reads, 4)
+        XCTAssertEqual(result.notes, [])
+    }
+
+    func testSettlingNeverCountsTheFirstRead() throws {
+        XCTAssertEqual(try settle([5, 5, 131, 131]).nodes, 131)
+        XCTAssertEqual(try settle([7]).reads, 3)
+    }
+
+    func testATreeThatKeepsChangingIsReturnedWithANote() throws {
+        let result = try settle(Array(1...200))
+        XCTAssertGreaterThan(result.nodes, 1)
+        XCTAssertEqual(result.notes, [AccessibilityTreeSettler.unsettledNote])
+    }
+
+    func testSettlingKeepsTheLastReadWhenTimeRunsOut() throws {
+        let result = try settle([400], readTime: 0.5, timeout: 0.75)
+        XCTAssertEqual(result.nodes, 400)
+        XCTAssertEqual(result.notes, [AccessibilityTreeSettler.unsettledNote])
+    }
+
+    func testAStalledRereadStopsWithinTheSettlingBudget() throws {
+        var limits: [TimeInterval] = []
+        let start = Date(timeIntervalSince1970: 0)
+        var clock = start
+        let result = try AccessibilityTreeSettler.settle(deadline: start.addingTimeInterval(8),
+            now: { clock }, sleep: { clock.addTimeInterval($0) }) { limit -> AccessibilitySnapshot in
+                limits.append(limit.timeIntervalSince(start))
+                if limits.count > 1 {
+                    clock = limit
+                    throw AccessibilityCaptureError.timeout(nil)
+                }
+                return try AccessibilitySnapshotBuilder.capture(
+                    tree: SyntheticAccessibilityTree(roots: [.node(id: "root")]),
+                    maximumDepth: 8, maximumNodeCount: 10, deadline: .distantFuture)
+            }
+        XCTAssertEqual(limits, [8, 1.5])
+        XCTAssertEqual(result.nodes.count, 1)
+        XCTAssertEqual(result.notes, [AccessibilityTreeSettler.unsettledNote])
+    }
+
+    func testSettlingReportsErrors() {
+        XCTAssertThrowsError(try settle([5], failAt: 1...1))
+        XCTAssertThrowsError(try settle([5], failAt: 2...200))
+    }
+
+    func testATreeReplacedDuringARereadIsReadAgain() throws {
+        let result = try settle([5, 131], failAt: 2...3)
+        XCTAssertEqual(result.nodes, 131)
+        XCTAssertEqual(result.notes, [])
+    }
+
+    func testAFailedQueryAtTheDeadlineIsATimeout() {
+        let now = Date()
+        func failure(_ error: AXError, deadline: Date) -> AccessibilityCaptureError {
+            AccessibilityReadFailure.error(for: error, deadline: deadline, now: now, message: "none")
+        }
+        guard case .timeout = failure(.cannotComplete, deadline: now) else { return XCTFail("not a timeout") }
+        guard case .noAccessibilityTree = failure(.cannotComplete, deadline: now.addingTimeInterval(1))
+        else { return XCTFail("not a missing tree") }
+        guard case .permissionMissing = failure(.apiDisabled, deadline: now)
+        else { return XCTFail("not a missing permission") }
+    }
+
+    func testOnlyAReadAfterAPauseSettles() {
+        let now = Date()
+        XCTAssertTrue(AccessibilityTreeSettler.isNeeded(lastRead: nil, now: now))
+        XCTAssertFalse(AccessibilityTreeSettler.isNeeded(lastRead: now.addingTimeInterval(-1), now: now))
+        XCTAssertTrue(AccessibilityTreeSettler.isNeeded(lastRead: now.addingTimeInterval(-30), now: now))
+    }
+
     func testDecodedAccessKitFixtureRegression() throws {
         let tree = SyntheticAccessibilityTree(windowBounds: .init(x: 0, y: 0, width: 100, height: 100), roots: [
             .node(id: nil, title: nil, description: nil, label: nil, children: [
