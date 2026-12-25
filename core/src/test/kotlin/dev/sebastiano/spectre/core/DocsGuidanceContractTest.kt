@@ -100,7 +100,7 @@ class DocsGuidanceContractTest {
         assertFalse(skillOverview.contains("| `Robot` capture; no `:recording` needed"))
         assertFalse(evals.contains("untitled JWindow popups unsupported"))
         assertFalse(evals.contains("store the long-lived Wayland portal grant"))
-        assertContains(packageJson, "\"version\": \"0.7.0\"")
+        assertContains(packageJson, "\"version\": \"0.8.0\"")
     }
 
     private fun assertContains(haystack: String, needle: String) {
