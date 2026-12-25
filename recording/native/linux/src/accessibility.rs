@@ -24,6 +24,9 @@ const STATUS_RESTORE_TIMEOUT: Duration = Duration::from_millis(100);
 const STATUS_RESTORE_BUDGET: Duration = Duration::from_millis(200);
 // AT-SPI has no registration-complete signal after IsEnabled changes.
 const REGISTRY_SETTLE_TIME: Duration = Duration::from_millis(300);
+/// How long an app may take to show the effect of an action, as in the macOS helper.
+const ACTION_SETTLE_TIME: Duration = Duration::from_millis(500);
+const ACTION_SETTLE_POLL: Duration = Duration::from_millis(20);
 const REGISTRY_POLL_TIME: Duration = Duration::from_millis(20);
 const ROOT_READ_ATTEMPTS: usize = 3;
 const ATSPI_ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -997,11 +1000,11 @@ fn run_atspi_action(
                     ActionStop::Error("invalid-request", "set-value needs a numeric value".into())
                 })?;
                 write_current_value(&bus, address, requested, deadline)?;
-                Ok(observed_when(
+                Ok(observed_when(settled(deadline, || {
                     read_value(&bus, address, "CurrentValue", deadline)
                         .ok()
-                        .map(|after| same_number(after, requested)),
-                ))
+                        .map(|after| same_number(after, requested))
+                })))
             } else {
                 Err(unsupported())
             }
@@ -1033,6 +1036,19 @@ fn observed_when(matched: Option<bool>) -> &'static str {
     }
 }
 
+/// Reads until the change shows, a read fails, or the settle time is over. An app can apply an
+/// action after it has answered the call.
+fn settled(deadline: Instant, mut read: impl FnMut() -> Option<bool>) -> Option<bool> {
+    let until = deadline.min(Instant::now() + ACTION_SETTLE_TIME);
+    loop {
+        let matched = read();
+        if matched != Some(false) || Instant::now() >= until {
+            return matched;
+        }
+        std::thread::sleep(ACTION_SETTLE_POLL);
+    }
+}
+
 fn same_number(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-9 * left.abs().max(right.abs()).max(1.0)
 }
@@ -1060,11 +1076,11 @@ fn state_effect(
     wanted: bool,
     deadline: Instant,
 ) -> &'static str {
-    observed_when(
+    observed_when(settled(deadline, || {
         read_states(bus, address, deadline)
             .ok()
-            .map(|states| has_state(&states, state) == wanted),
-    )
+            .map(|states| has_state(&states, state) == wanted)
+    }))
 }
 
 fn set_text(
@@ -1078,14 +1094,16 @@ fn set_text(
         .map_err(|e| action_stop(&e, deadline))?;
     require_accepted(accepted)?;
     // Read Text directly: snapshot values drop empty text, which is a valid result here.
-    let after = action_proxy(bus, address, deadline)
-        .ok()
-        .and_then(|proxy| {
-            proxy
-                .method_call::<(String,), _, _, _>(ATSPI_TEXT, "GetText", (0i32, -1i32))
-                .ok()
-        })
-        .map(|(after,)| after == text);
+    let after = settled(deadline, || {
+        action_proxy(bus, address, deadline)
+            .ok()
+            .and_then(|proxy| {
+                proxy
+                    .method_call::<(String,), _, _, _>(ATSPI_TEXT, "GetText", (0i32, -1i32))
+                    .ok()
+            })
+            .map(|(after,)| after == text)
+    });
     Ok(observed_when(after))
 }
 
@@ -1104,11 +1122,11 @@ fn step_value(
         return Err(ActionStop::Outcome("none", "not-checked"));
     }
     write_current_value(bus, address, next, deadline)?;
-    Ok(observed_when(
+    Ok(observed_when(settled(deadline, || {
         read_value(bus, address, "CurrentValue", deadline)
             .ok()
-            .map(|after| if increment { after > current } else { after < current }),
-    ))
+            .map(|after| if increment { after > current } else { after < current })
+    })))
 }
 
 fn stepped_value(current: f64, minimum: f64, maximum: f64, step: f64, increment: bool) -> f64 {
@@ -4808,6 +4826,25 @@ mod tests {
         assert_eq!(observed_when(Some(true)), "observed");
         assert_eq!(observed_when(Some(false)), "not-observed");
         assert_eq!(observed_when(None), "not-checked");
+    }
+
+    #[test]
+    fn a_change_the_app_applies_late_is_observed() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut reads = [Some(false), Some(false), Some(true)].into_iter();
+        assert_eq!(settled(deadline, || reads.next().unwrap()), Some(true));
+
+        let mut reads = 0;
+        let failed = settled(deadline, || {
+            reads += 1;
+            None
+        });
+        assert_eq!((failed, reads), (None, 1));
+
+        let started = Instant::now();
+        assert_eq!(settled(deadline, || Some(false)), Some(false));
+        assert!(started.elapsed() >= ACTION_SETTLE_TIME);
+        assert_eq!(settled(Instant::now(), || Some(false)), Some(false));
     }
 
     #[test]
