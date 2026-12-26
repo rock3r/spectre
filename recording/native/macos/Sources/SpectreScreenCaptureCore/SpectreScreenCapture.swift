@@ -623,7 +623,8 @@ struct WindowCandidate<ID> {
 /// Returns the selected window, or nil when no window matches yet (the caller keeps polling).
 ///
 /// Every selector must match exactly one owned window. More than one match would make capture a
-/// guess, so ambiguity fails with exit 7 instead.
+/// guess, so ambiguity fails with exit 7 instead. The caller keeps polling then too, because macOS
+/// lists a closed window until its closing animation ends.
 func selectWindow<ID>(
     _ candidates: [WindowCandidate<ID>],
     pid: pid_t,
@@ -657,6 +658,33 @@ func selectWindow<ID>(
         }
         return matches.first?.id
     }
+}
+
+/// Polls `candidates` until exactly one window matches. After `timeout` it fails with the reason of
+/// the last poll: no match (exit 3) or more than one (exit 7).
+func pollForWindow<ID>(
+    pid: pid_t,
+    selector: WindowSelector,
+    timeout: TimeInterval,
+    candidates: () async throws -> [WindowCandidate<ID>]
+) async throws -> ID {
+    let deadline = Date().addingTimeInterval(timeout)
+    var failure: CLIError
+    repeat {
+        let current = try await candidates()
+        do {
+            if let match = try selectWindow(current, pid: pid, selector: selector) { return match }
+            failure = CLIError(
+                code: 3,
+                message:
+                    "no window with pid=\(pid) and \(selector.description) found within \(Int(timeout * 1000)) ms"
+            )
+        } catch let ambiguous as CLIError {
+            failure = ambiguous
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)  // 50 ms
+    } while Date() < deadline
+    throw failure
 }
 
 /// Why an open stills session no longer shows the window its selector picks, or nil (#605).
@@ -914,8 +942,10 @@ final class Recorder {
     private func discoverTargetWindow() async throws -> SCWindow {
         let pid = try requirePid()
         let selector = try requireWindowSelector()
-        let deadline = Date().addingTimeInterval(Double(args.discoveryTimeoutMs) / 1000.0)
-        repeat {
+        return try await pollForWindow(
+            pid: pid, selector: selector,
+            timeout: Double(args.discoveryTimeoutMs) / 1000.0
+        ) {
             let content: SCShareableContent
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(
@@ -925,24 +955,13 @@ final class Recorder {
                     code: 4, message: "screen recording permission denied: \(error)")
             }
 
-            let candidates = content.windows.compactMap { window -> WindowCandidate<SCWindow>? in
+            return content.windows.compactMap { window -> WindowCandidate<SCWindow>? in
                 guard let owner = window.owningApplication?.processID else { return nil }
                 return WindowCandidate(
                     id: window, windowId: window.windowID, pid: owner, title: window.title,
                     frame: window.frame)
             }
-            if let match = try selectWindow(candidates, pid: pid, selector: selector) {
-                return match
-            }
-
-            try await Task.sleep(nanoseconds: 50_000_000)  // 50 ms
-        } while Date() < deadline
-
-        throw CLIError(
-            code: 3,
-            message:
-                "no window with pid=\(pid) and \(selector.description) found within \(args.discoveryTimeoutMs) ms"
-        )
+        }
     }
 
     private func discoverTargetDisplay() async throws -> SCDisplay {
