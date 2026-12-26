@@ -174,6 +174,36 @@ final class WindowFrameSelectorTests: XCTestCase {
         }
     }
 
+    func testDiscoveryWaitsWhileAClosedWindowWithTheSameTitleFadesOut() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let open = WindowCandidate(id: 1, pid: 42, title: "Same", frame: frame)
+        let closing = WindowCandidate(id: 2, pid: 42, title: "Same", frame: frame)
+        var polls = 0
+
+        let selected = try await pollForWindow(
+            pid: 42, selector: .titleContains("Same"), timeout: 5
+        ) {
+            polls += 1
+            return polls < 3 ? [open, closing] : [open]
+        }
+
+        XCTAssertEqual(selected, 1)
+        XCTAssertEqual(polls, 3)
+    }
+
+    func testDiscoveryStillFailsWhenTheTitleStaysAmbiguous() async {
+        let frame = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let windows = [1, 2].map { WindowCandidate(id: $0, pid: 42, title: "Same", frame: frame) }
+        do {
+            _ = try await pollForWindow(pid: 42, selector: .titleContains("Same"), timeout: 0.2) {
+                windows
+            }
+            XCTFail("two windows share the title")
+        } catch {
+            XCTAssertEqual((error as? CLIError)?.code, 7)
+        }
+    }
+
     func testWindowIdSelectorPicksThatWindowAndChecksItsOwner() throws {
         let frame = CGRect(x: 0, y: 0, width: 10, height: 10)
         let candidates = [
