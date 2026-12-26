@@ -58,6 +58,7 @@ See [troubleshooting](guide/troubleshooting.md) if Spectre Capture Helper is not
   other text outside the system's code page were damaged, also in `--json` output.
 - **macOS:** a still taken just after a window opened no longer keeps the size that the window had during its
   opening animation.
+- **macOS:** a still or recording no longer fails when another window with the same title has just closed.
 - **macOS:** `spectre a11y tree` no longer returns a nearly empty first tree for apps that build it only when
   something reads it. If the tree is still changing after 1.5 s, Spectre prints a notice.
 
