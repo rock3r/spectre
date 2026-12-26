@@ -63,11 +63,12 @@ final class StillsSelectorTests: XCTestCase {
         let windows = [candidate(1, title: "Alpha", frame: frameA)]
         XCTAssertNil(
             staleSelectorReason(
-                windows, pid: 42, selector: .titleContains("Alpha"), sessionWindow: 1))
+                windows, pid: 42, selector: .titleContains("Alpha"), sessionWindow: 1,
+                sessionSize: frameA.size))
         XCTAssertNil(
             staleSelectorReason(
                 windows, pid: 42, selector: .frame(WindowFrame(x: 10, y: 20, width: 240, height: 160)),
-                sessionWindow: 1))
+                sessionWindow: 1, sessionSize: frameA.size))
     }
 
     func testARetitledWindowIsStaleEvenWhenAnotherWindowNowHasTheTitle() {
@@ -76,7 +77,8 @@ final class StillsSelectorTests: XCTestCase {
         ]
         XCTAssertNotNil(
             staleSelectorReason(
-                windows, pid: 42, selector: .titleContains("Alpha"), sessionWindow: 1))
+                windows, pid: 42, selector: .titleContains("Alpha"), sessionWindow: 1,
+                sessionSize: frameA.size))
     }
 
     func testWindowsThatSwappedFramesAreStale() {
@@ -84,7 +86,7 @@ final class StillsSelectorTests: XCTestCase {
         XCTAssertNotNil(
             staleSelectorReason(
                 windows, pid: 42, selector: .frame(WindowFrame(x: 10, y: 20, width: 240, height: 160)),
-                sessionWindow: 1))
+                sessionWindow: 1, sessionSize: frameA.size))
     }
 
     func testASecondWindowWithTheSameFrameMakesTheSessionStale() {
@@ -92,14 +94,24 @@ final class StillsSelectorTests: XCTestCase {
         XCTAssertNotNil(
             staleSelectorReason(
                 windows, pid: 42, selector: .frame(WindowFrame(x: 10, y: 20, width: 240, height: 160)),
-                sessionWindow: 1))
+                sessionWindow: 1, sessionSize: frameA.size))
+    }
+
+    func testAWindowMeasuredDuringItsOpeningAnimationIsStale() {
+        let windows = [candidate(1, title: "Alpha", frame: frameA)]
+        XCTAssertEqual(
+            staleSelectorReason(
+                windows, pid: 42, selector: .titleContains("Alpha"), sessionWindow: 1,
+                sessionSize: CGSize(width: frameA.width + 2, height: frameA.height + 2)),
+            "the window size changed")
     }
 
     func testAClosedWindowIsStale() {
         let windows = [candidate(2, title: "Alpha", frame: frameA)]
         XCTAssertNotNil(
             staleSelectorReason(
-                windows, pid: 42, selector: .titleContains("Alpha"), sessionWindow: 1))
+                windows, pid: 42, selector: .titleContains("Alpha"), sessionWindow: 1,
+                sessionSize: frameA.size))
     }
 
     func testStillsModeRejectsAnOutputPath() {
