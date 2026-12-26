@@ -357,7 +357,8 @@ class HttpNegativeContractTest {
     }
 
     private fun startEphemeralServer(module: Application.() -> Unit): EphemeralServer {
-        val server = embeddedServer(CIO, port = 0, module = module).start(wait = false)
+        val server =
+            embeddedServer(CIO, host = "127.0.0.1", port = 0, module = module).start(wait = false)
         val port = runBlocking { server.engine.resolvedConnectors().first().port }
         return EphemeralServer(server, port)
     }
