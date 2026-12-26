@@ -664,15 +664,24 @@ func selectWindow<ID>(
 /// The JVM keys a session by its selector, so the session's window must still be the one the
 /// selector would pick: its title must still contain the title selector, and its frame must still
 /// be the only frame of `pid` that matches the frame selector.
+///
+/// The window must also still have `sessionSize`, which set the size of the stills. macOS animates a
+/// new window past its final size, and the frame geometry does not show that change.
 func staleSelectorReason<ID: Equatable>(
     _ candidates: [WindowCandidate<ID>],
     pid: pid_t,
     selector: WindowSelector,
-    sessionWindow: ID
+    sessionWindow: ID,
+    sessionSize: CGSize
 ) -> String? {
     let owned = candidates.filter { $0.pid == pid }
     guard let current = owned.first(where: { $0.id == sessionWindow }) else {
         return "the window was closed or hidden"
+    }
+    guard abs(current.frame.width - sessionSize.width) <= 0.5,
+        abs(current.frame.height - sessionSize.height) <= 0.5
+    else {
+        return "the window size changed"
     }
     switch selector {
     case .titleContains(let titleContains):
@@ -1310,7 +1319,7 @@ final class Recorder {
                         currentSelectorProblem: {
                             staleSelectorReason(
                                 onScreenWindowCandidates(), pid: pid, selector: selector,
-                                sessionWindow: window.windowID)
+                                sessionWindow: window.windowID, sessionSize: window.frame.size)
                         }))
             }
         }

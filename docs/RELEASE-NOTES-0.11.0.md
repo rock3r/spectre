@@ -56,6 +56,8 @@ See [troubleshooting](guide/troubleshooting.md) if Spectre Capture Helper is not
   the first time.
 - **Windows:** output that a script or another program reads is now always UTF-8. Before, window titles and
   other text outside the system's code page were damaged, also in `--json` output.
+- **macOS:** a still taken just after a window opened no longer keeps the size that the window had during its
+  opening animation.
 - **macOS:** `spectre a11y tree` no longer returns a nearly empty first tree for apps that build it only when
   something reads it. If the tree is still changing after 1.5 s, Spectre prints a notice.
 
