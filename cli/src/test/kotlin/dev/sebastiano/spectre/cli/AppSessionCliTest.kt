@@ -385,7 +385,8 @@ class AppSessionCliTest {
         assertEquals(listOf("tool", "--once"), sent?.command)
         assertEquals(9L, sent?.timeoutMs)
         assertEquals(true, sent?.requireTree)
-        assertEquals(System.getenv("PATH"), sent?.environment?.get("PATH"))
+        // Windows can spell the name `Path`, and only System.getenv ignores the case.
+        assertEquals(System.getenv().filterKeys { !it.startsWith("=") }, sent?.environment)
         assertTrue(java.nio.file.Path.of(sent?.directory.orEmpty()).isAbsolute)
 
         val json = run("launch", "--app", "--rune-ready", "--json", "--", "tool")
