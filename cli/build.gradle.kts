@@ -542,6 +542,8 @@ dependencies {
     runtimeOnly(projects.recordingMacos)
     runtimeOnly(projects.recordingWindows)
     implementation(libs.clikt)
+    // Asks Windows whether an output stream is a console.
+    implementation(libs.jna.platform)
     implementation(libs.kotlinx.serialization.cbor)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.mcp.kotlin.sdk.server)

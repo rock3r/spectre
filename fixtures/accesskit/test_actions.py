@@ -27,13 +27,15 @@ OBSERVED = ("complete", "observed")
 SENT = ("complete", "not-checked")
 REFUSED = ("none", "not-checked")
 ALREADY_DONE = ("none", "observed")
+# Not in every Windows code page, so it also proves that the protocol is UTF-8 in both directions.
+TEXT_VALUE = "Zo\u00eb\u2019s \u65e5\u672c"
 
 # (step, node id, action, value): (submission, effect)
 STEPS = [
     ("press a button", "popover-trigger", "press", None),
     ("press a disabled button", "disabled-button", "press", None),
     ("focus a text field", "account-name", "focus", None),
-    ("set a text value", "account-name", "set-value", "Grace Hopper"),
+    ("set a text value", "account-name", "set-value", TEXT_VALUE),
     ("toggle a checkbox", "newsletter", "toggle", None),
     ("increment a slider", "volume", "increment", None),
     ("decrement a slider", "volume", "decrement", None),
@@ -151,7 +153,9 @@ class Session:
 
     def ask(self, op, **fields):
         self.next_id += 1
-        self.process.stdin.write(json.dumps({"id": self.next_id, "op": op, **fields}) + "\n")
+        # The CLI sends text unescaped, so this does too.
+        request = json.dumps({"id": self.next_id, "op": op, **fields}, ensure_ascii=False)
+        self.process.stdin.write(request + "\n")
         self.process.stdin.flush()
         reply = json.loads(self.replies.get(timeout=REPLY_TIMEOUT_SECONDS))
         if reply["id"] != self.next_id:
@@ -199,7 +203,7 @@ def main():
     failures = []
 
     def check(step, actual, wanted):
-        print(f"{'ok  ' if actual == wanted else 'FAIL'} {step}: {actual}")
+        print(f"{'ok  ' if actual == wanted else 'FAIL'} {step}: {actual!a}")
         if actual != wanted:
             failures.append(f"{step}: expected {wanted}, got {actual}")
 
@@ -218,7 +222,7 @@ def main():
         _, nodes = session.snapshot()
         check("the pressed button opened its dialog", "details-popover" in nodes, True)
         if platform.system() != "Linux":
-            check("the text field has the new value", nodes["account-name"]["value"], "Grace Hopper")
+            check("the text field has the new value", nodes["account-name"]["value"], TEXT_VALUE)
 
         cover = Fixture(executable)
         time.sleep(1)

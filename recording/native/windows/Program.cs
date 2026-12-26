@@ -21,9 +21,24 @@ internal static class Program
     // still waits this long for a frame newer than the request; an unchanged window sends none.
     private static readonly TimeSpan FreshFrameWait = TimeSpan.FromMilliseconds(50);
 
+    /// <summary>
+    /// Spectre writes and reads UTF-8, but .NET uses the console's code page. Setting
+    /// Console.InputEncoding instead would change the code page of a console shared with the caller.
+    /// </summary>
+    private static void UseUtf8Streams()
+    {
+        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        if (Console.IsInputRedirected) Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8));
+        if (Console.IsOutputRedirected)
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
+        if (Console.IsErrorRedirected)
+            Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
+    }
+
     [STAThread]
     private static async Task<int> Main(string[] args)
     {
+        UseUtf8Streams();
         EnsurePerMonitorDpiAwareness();
         if (args is ["accessibility-snapshot"])
         {
