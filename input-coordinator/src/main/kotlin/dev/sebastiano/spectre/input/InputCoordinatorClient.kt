@@ -526,7 +526,7 @@ private constructor(
                         throw interrupted
                     } catch (failure: IOException) {
                         runCatching { channel.close() }
-                        if (failure.isCoordinatorNotListening()) null else throw failure
+                        if (failure.isCoordinatorNotListening(path)) null else throw failure
                     }
                 }
                     ?: throw ConnectException(
@@ -679,7 +679,7 @@ public class LocalInputCoordinatorControl(
             } catch (interrupted: InterruptedIOException) {
                 throw interrupted
             } catch (failure: IOException) {
-                if (failure.isCoordinatorNotListening()) {
+                if (failure.isCoordinatorNotListening(path)) {
                     onNotListening(failure)
                     return null
                 }
@@ -702,9 +702,12 @@ public class LocalInputCoordinatorControl(
 private class CoordinatorNotListeningException(message: String, cause: IOException?) :
     IOException(message, cause)
 
-private fun IOException.isCoordinatorNotListening(): Boolean {
+private fun IOException.isCoordinatorNotListening(path: Path): Boolean {
     if (this is InterruptedIOException) return false
     if (this is ConnectException) return true
+    // Before the first coordinator runs, its directory does not exist. Windows then fails with
+    // "Network is down", so check the directory instead of the message.
+    if (Files.notExists(path.toAbsolutePath().parent)) return true
     val reason = message?.substringAfterLast(": ")?.trim()
     return reason == "No such file or directory" || reason == "Connection refused"
 }
