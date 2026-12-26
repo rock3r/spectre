@@ -47,11 +47,13 @@ app, `spectre attach` still gives you those. See the [app sessions guide](guide/
 
 See [troubleshooting](guide/troubleshooting.md) if Spectre Capture Helper is not in the list.
 
-## Capture, recording and accessibility fixes
+## Other fixes
 
 - **Linux X11:** a window still or recording no longer shows the windows that cover it, or black in their
   place. This also applies to JUnit evidence and attached sessions.
 - **Windows:** a recording is kept when its window closes just after you stop the recording.
+- **Windows:** the experimental input coordination no longer fails with `Network is down` when it is used for
+  the first time.
 - **macOS:** `spectre a11y tree` no longer returns a nearly empty first tree for apps that build it only when
   something reads it. If the tree is still changing after 1.5 s, Spectre prints a notice.
 
