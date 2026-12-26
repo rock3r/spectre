@@ -220,6 +220,7 @@ public class SpectreCli(
 
 /** Runs the Spectre CLI with its default per-user daemon endpoint. */
 public fun main(arguments: Array<String>) {
+    useUtf8Output()
     // MCP stdio requires protocol-clean stdout. kotlin-logging (transitive via the MCP SDK)
     // prints "kotlin-logging: initializing..." to System.out unless disabled before first use.
     // Property is read once during KotlinLoggingConfiguration class init — set it before any

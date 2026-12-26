@@ -54,6 +54,8 @@ See [troubleshooting](guide/troubleshooting.md) if Spectre Capture Helper is not
 - **Windows:** a recording is kept when its window closes just after you stop the recording.
 - **Windows:** the experimental input coordination no longer fails with `Network is down` when it is used for
   the first time.
+- **Windows:** output that a script or another program reads is now always UTF-8. Before, window titles and
+  other text outside the system's code page were damaged, also in `--json` output.
 - **macOS:** `spectre a11y tree` no longer returns a nearly empty first tree for apps that build it only when
   something reads it. If the tree is still changing after 1.5 s, Spectre prints a notice.
 
