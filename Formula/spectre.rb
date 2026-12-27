@@ -1,15 +1,15 @@
 class Spectre < Formula
   desc "Agent-facing CLI and MCP server for Spectre Compose Desktop automation"
   homepage "https://github.com/rock3r/spectre"
-  version "0.10.0"
+  version "0.11.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/rock3r/spectre/releases/download/v0.10.0/spectre-macosArm64.zip"
-      sha256 "bbfca4b9062f783d9a6fa665cdf670096bb3e96fdd40698f2389c2d32342d6ef"
+      url "https://github.com/rock3r/spectre/releases/download/v0.11.0/spectre-macosArm64.zip"
+      sha256 "4415a57793e3fea4c0c4af56846ad423e39c43a50e9fd594b46e74b82e01ec92"
     else
-      url "https://github.com/rock3r/spectre/releases/download/v0.10.0/spectre-macosX64.zip"
-      sha256 "71037561bacac6784a7a227507c81bc6b1f28c97971c9390d197f52d1c6f52b4"
+      url "https://github.com/rock3r/spectre/releases/download/v0.11.0/spectre-macosX64.zip"
+      sha256 "e2df97d78f6ccf03d69e9e2d4e086ce8473df642bc46f30b215db3192c81dc6e"
     end
   end
 
