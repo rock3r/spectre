@@ -101,6 +101,8 @@ new approval:
 - The user revokes the grant, or deletes the token file.
 - The monitor changes identity. The token names the monitor by vendor, product, and serial,
   and Mutter gives every new virtual monitor a new serial.
+- Spectre was used while the approved monitor was not connected. GNOME then removes the screen from
+  the stored grant, also after the monitor is connected again.
 - The grant covers one monitor. A region on another monitor cannot be captured with it.
 - The portal returns no restore token, or rejects a previously stored token when a new helper
   starts. Restore support is compositor- and portal-version-dependent.

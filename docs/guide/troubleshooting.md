@@ -526,6 +526,9 @@ If dialogs still appear:
 - Do not point token storage at `~/.java/robot/` — Spectre stores
   `wayland-rd-restore-token-*` under `$XDG_STATE_HOME/spectre/` (or
   `SPECTRE_WAYLAND_RESTORE_TOKEN_DIR`).
+- If Spectre is used while the approved monitor is not connected, GNOME removes that screen from
+  the saved approval. Spectre then clears the token and asks again. Connect the monitor before you
+  approve.
 - A rejected token is cleared and retried once. A second failure is fatal; delete the
   token file only when re-consent is intended.
 
