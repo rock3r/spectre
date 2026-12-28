@@ -1,7 +1,7 @@
 //! Combined RemoteDesktop + ScreenCast session for capture and input.
 
 use crate::portal::{
-    self, extract_restore_token, ConsentNotGranted, RESPONSE_CODE_CANCELLED, parse_first_stream, register_host_app, sender_token,
+    self, extract_restore_token, ConsentNotGranted, RESPONSE_CODE_CANCELLED, first_granted_stream, is_restore_token_rejection, register_host_app, sender_token,
     variant, make_options, call_with_response, StreamMetadata,
     PORTAL_BUS, PORTAL_PATH, REMOTE_DESKTOP_INTERFACE, SCREEN_CAST_INTERFACE,
 };
@@ -122,7 +122,7 @@ pub fn open_remote_desktop_session(
     }
     match open_remote_desktop_session_inner(cursor_mode, timeout, stored.as_deref(), &token_key) {
         Ok(session) => Ok(session),
-        Err(first) if stored.is_some() && is_rd_token_rejection(&first) => {
+        Err(first) if stored.is_some() && is_restore_token_rejection(&first) => {
             let _ = portal::clear_restore_token_named(RD_TOKEN_FILE_PREFIX, &token_key);
             if !allow_prompt {
                 return Err(portal::prompt_forbidden_error(
@@ -163,17 +163,6 @@ fn interactive_consent_banner(timeout: Duration) -> String {
          attach the dialog to a parent window, so it can sit behind other windows.\n\
          ================================================================================\n"
     )
-}
-
-fn is_rd_token_rejection(err: &anyhow::Error) -> bool {
-    let msg = format!("{err:#}");
-    (msg.contains("SelectSources rejected")
-        || msg.contains("SelectDevices rejected")
-        || msg.contains("Start rejected"))
-        && (msg.contains("restore_token")
-            || msg.contains("stored restore_token")
-            || msg.contains("no longer valid")
-            || msg.contains("response code"))
 }
 
 fn open_remote_desktop_session_inner(
@@ -315,7 +304,8 @@ fn open_remote_desktop_session_inner(
             ),
         ));
     }
-    let stream = parse_first_stream(&start_response.results).with_context(|| {
+    let restored = restore_token.is_some();
+    let stream = first_granted_stream(&start_response.results, restored).with_context(|| {
         format!(
             "parsing RemoteDesktop Start streams. Raw results: {:?}",
             start_response.results
@@ -355,7 +345,7 @@ fn open_remote_desktop_session_inner(
 
 /// Error for a non-zero portal `Response` code. A cancelled request (code 1) means the user
 /// declined the dialog, so it is marked as [`ConsentNotGranted`]. The message is unchanged either
-/// way, so [`is_rd_token_rejection`] still matches it.
+/// way, so [`is_restore_token_rejection`] still matches it.
 fn portal_rejection(response_code: u32, message: String) -> anyhow::Error {
     if response_code == RESPONSE_CODE_CANCELLED {
         anyhow::Error::new(ConsentNotGranted(message))
@@ -385,10 +375,10 @@ mod tests {
 
     #[test]
     fn rd_token_rejection_matches_select_devices() {
-        assert!(is_rd_token_rejection(&anyhow!(
+        assert!(is_restore_token_rejection(&anyhow!(
             "SelectDevices rejected (response code 2): restore_token"
         )));
-        assert!(!is_rd_token_rejection(&anyhow!("CreateSession rejected")));
+        assert!(!is_restore_token_rejection(&anyhow!("CreateSession rejected")));
     }
 
     #[test]
@@ -411,7 +401,7 @@ mod tests {
             "SelectDevices rejected (response code 1) (or the stored restore_token was refused)."
                 .to_string(),
         );
-        assert!(is_rd_token_rejection(&err));
+        assert!(is_restore_token_rejection(&err));
     }
 
     #[test]

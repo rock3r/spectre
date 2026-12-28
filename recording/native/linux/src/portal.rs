@@ -219,7 +219,11 @@ pub fn open_screen_cast_session(
     }
 }
 
-fn is_restore_token_rejection(err: &anyhow::Error) -> bool {
+/// True when `err` means the stored restore token is of no more use, so it must be cleared.
+pub fn is_restore_token_rejection(err: &anyhow::Error) -> bool {
+    if err.chain().any(|cause| cause.is::<RestoredGrantWithoutScreen>()) {
+        return true;
+    }
     let msg = format!("{err:#}");
     // Only explicit SelectSources/Start rejections when a token was supplied — not timeouts
     // or CreateSession / OpenPipeWireRemote failures (those leave a still-valid grant).
@@ -361,7 +365,8 @@ fn open_screen_cast_session_inner(
             }
         );
     }
-    let stream = parse_first_stream(&start_response.results).with_context(|| {
+    let restored = restore_token.is_some();
+    let stream = first_granted_stream(&start_response.results, restored).with_context(|| {
         format!(
             "parsing Start Response streams field. Raw results: {:?}",
             start_response.results
@@ -564,6 +569,24 @@ pub fn is_consent_not_granted(err: &anyhow::Error) -> bool {
         || err.chain().any(|cause| cause.is::<ConsentNotGranted>())
 }
 
+/// The portal restored a grant from a stored token, but the grant has no screen (#803).
+///
+/// GNOME does this when the approved monitor is not connected. It also saves the restored grant
+/// without its screen, so the token stays useless after the monitor is connected again.
+#[derive(Debug)]
+pub struct RestoredGrantWithoutScreen;
+
+impl std::fmt::Display for RestoredGrantWithoutScreen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the saved approval no longer includes a screen: its monitor is not connected, or was \
+             not connected when the approval was last used",
+        )
+    }
+}
+
+impl std::error::Error for RestoredGrantWithoutScreen {}
+
 /// The error for a request whose `Response` signal did not arrive within `timeout`.
 pub fn response_timeout_error(timeout: Duration, request_path: &str) -> anyhow::Error {
     anyhow::Error::new(ConsentNotGranted(format!(
@@ -715,6 +738,19 @@ fn cursor_mode_flag(mode: CursorMode) -> u32 {
         CursorMode::Embedded => 2,
         CursorMode::Metadata => 4,
     }
+}
+
+/// [`parse_first_stream`], but a grant that was `restored` from a stored token and has no stream is
+/// reported as [`RestoredGrantWithoutScreen`].
+pub fn first_granted_stream(results: &PropMap, restored: bool) -> Result<StreamMetadata> {
+    let has_stream = results.get("streams").is_some_and(|streams| {
+        // Not iterable means malformed, which parse_first_stream reports.
+        streams.0.as_iter().map_or(true, |mut entries| entries.next().is_some())
+    });
+    if restored && !has_stream {
+        return Err(anyhow::Error::new(RestoredGrantWithoutScreen));
+    }
+    parse_first_stream(results)
 }
 
 /// Pull the first stream out of the `Start.Response.streams` payload.
@@ -1054,6 +1090,29 @@ mod restore_token_tests {
         assert!(is_restore_token_rejection(&anyhow::anyhow!(
             "SelectDevices rejected (response code 2): stored restore_token"
         )));
+    }
+
+    #[test]
+    fn a_restored_grant_without_a_screen_is_an_unusable_token() {
+        let empty: Vec<(u32, PropMap)> = Vec::new();
+        for results in [PropMap::new(), make_options([("streams", variant(empty))])] {
+            let err = first_granted_stream(&results, true).unwrap_err();
+            assert!(is_restore_token_rejection(&err), "{err:#}");
+            assert!(format!("{err:#}").contains("not connected"), "{err:#}");
+        }
+    }
+
+    #[test]
+    fn a_new_grant_without_a_screen_is_not_a_token_problem() {
+        let err = first_granted_stream(&PropMap::new(), false).unwrap_err();
+        assert!(!is_restore_token_rejection(&err), "{err:#}");
+    }
+
+    #[test]
+    fn a_restored_grant_with_a_malformed_screen_keeps_its_token() {
+        let results = make_options([("streams", variant(7u32))]);
+        let err = first_granted_stream(&results, true).unwrap_err();
+        assert!(!is_restore_token_rejection(&err), "{err:#}");
     }
 
     #[test]
