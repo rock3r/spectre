@@ -755,6 +755,26 @@ func onScreenWindowCandidates() -> [WindowCandidate<CGWindowID>] {
     }
 }
 
+/// The stream settings for a still or a recording.
+func streamConfiguration(
+    width: Int, height: Int, sourceRect: CGRect?, fps: Int, captureCursor: Bool
+) -> SCStreamConfiguration {
+    let config = SCStreamConfiguration()
+    config.width = width
+    config.height = height
+    if let sourceRect {
+        config.sourceRect = sourceRect
+    }
+    config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+    config.showsCursor = captureCursor
+    config.queueDepth = 8
+    config.pixelFormat = kCVPixelFormatType_32BGRA
+    // Without this, the pixels have the display's own colour values, so the same window gives
+    // different colours on another display.
+    config.colorSpaceName = CGColorSpace.sRGB
+    return config
+}
+
 // Frame handling lives in a final class with a NSLock rather than an actor. Two reasons:
 //
 // 1. SCStream invokes `stream(_:didOutputSampleBuffer:of:)` synchronously on the dispatch
@@ -1041,16 +1061,9 @@ final class Recorder {
             filter = SCContentFilter(display: display, excludingWindows: [])
             sourceRect = region.sourceRect()
         }
-        let config = SCStreamConfiguration()
-        config.width = width
-        config.height = height
-        if let sourceRect {
-            config.sourceRect = sourceRect
-        }
-        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(args.fps))
-        config.showsCursor = args.captureCursor
-        config.queueDepth = 8
-        config.pixelFormat = kCVPixelFormatType_32BGRA
+        let config = streamConfiguration(
+            width: width, height: height, sourceRect: sourceRect, fps: args.fps,
+            captureCursor: args.captureCursor)
 
         // Re-validate the output path immediately before removing whatever's there. The
         // up-front `validateOutputPath` call in `run()` happens before window discovery, so

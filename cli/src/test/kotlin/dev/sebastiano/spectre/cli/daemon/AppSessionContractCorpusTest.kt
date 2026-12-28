@@ -10,6 +10,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
+import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -104,8 +105,11 @@ class AppSessionContractCorpusTest {
                 )
 
             val image = ImageIO.read(shot.pngBytes.inputStream())
+            // macOS reports frames in points, and a still has the display's pixels.
+            val onMac = System.getProperty("os.name").startsWith("Mac")
+            val scale = if (onMac) assertNotNull(window.scale) else 1.0
             assertEquals(
-                frame.width.toInt() to frame.height.toInt(),
+                (frame.width * scale).roundToInt() to (frame.height * scale).roundToInt(),
                 image.width to image.height,
             )
         }
