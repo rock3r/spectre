@@ -2,333 +2,135 @@
 
 package dev.sebastiano.spectre.input
 
+import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
 import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class InputCoordinatorClientDisconnectTest {
-
     @Test
     fun `maximum acquisition timeout does not overflow the response deadline`() {
-        val directory = Files.createTempDirectory("spc-cl-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
-        val codec = CoordinatorWireCodec()
-        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
-        val receivedTimeout = CompletableFuture<Long>()
-        val serverThread =
-            Thread.ofVirtual().name("coordinator-long-acquire-test").start {
-                val session = listener.accept()
-                assertEquals(CoordinatorWireKind.SESSION_OPEN, codec.read(session).kind)
-                codec.write(
-                    session,
-                    CoordinatorWireMessage(
-                        kind = CoordinatorWireKind.RESPONSE,
-                        coordinatorEpoch = EPOCH,
-                    ),
-                )
-
-                listener.accept().use { acquireChannel ->
-                    val acquire = codec.read(acquireChannel)
-                    receivedTimeout.complete(requireNotNull(acquire.timeoutMillis))
-                    codec.write(
-                        acquireChannel,
-                        CoordinatorWireMessage(
-                            kind = CoordinatorWireKind.RESPONSE,
-                            requestId = acquire.requestId,
-                            coordinatorEpoch = EPOCH,
-                            leaseId = LEASE_ID,
-                            resourceKey = acquire.resourceKey,
-                            fence = 1,
-                        ),
-                    )
-                }
-                listener.accept().use { releaseChannel ->
-                    val release = codec.read(releaseChannel)
-                    assertEquals(CoordinatorWireKind.RELEASE, release.kind)
-                    codec.write(
-                        releaseChannel,
-                        CoordinatorWireMessage(kind = CoordinatorWireKind.RESPONSE),
-                    )
-                }
-                session.close()
-            }
-        val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint,
-                DesktopResourceKey("test/long-acquire"),
-                "long-acquire-test",
-                codec,
-            )
-        try {
-            client.acquire(Duration.ofMillis(Long.MAX_VALUE), "long acquire").close()
-
-            assertEquals(Long.MAX_VALUE, receivedTimeout.get(2, TimeUnit.SECONDS))
-        } finally {
-            client.close()
-            listener.close()
-            serverThread.join(2_000)
-            Files.deleteIfExists(endpoint.socketPath)
-            Files.deleteIfExists(directory)
+        val observedTimeout = AtomicReference<Long?>()
+        withMockCoordinator(
+            resourceName = "test/max-timeout",
+            serverScript = { server ->
+                server.acceptAcquireGrant { acquire -> observedTimeout.set(acquire.timeoutMillis) }
+                server.acceptReleaseAndAck()
+            },
+        ) { client, _ ->
+            val lease = client.acquire(Duration.ofMillis(Long.MAX_VALUE), "max-timeout")
+            assertEquals(Long.MAX_VALUE, observedTimeout.get())
+            lease.close()
         }
     }
 
     @Test
     fun `heartbeat IO failure closes the sentinel session`() {
-        val directory = Files.createTempDirectory("spc-cd-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
-        val codec = CoordinatorWireCodec()
-        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
-        val sentinelClosed = CountDownLatch(1)
-        val serverThread =
-            Thread.ofVirtual().name("coordinator-disconnect-test").start {
-                val session = listener.accept()
-                val sessionOpen = codec.read(session)
-                assertEquals(CoordinatorWireKind.SESSION_OPEN, sessionOpen.kind)
-                codec.write(
-                    session,
-                    CoordinatorWireMessage(
-                        kind = CoordinatorWireKind.RESPONSE,
-                        coordinatorEpoch = EPOCH,
-                    ),
-                )
-                Thread.ofVirtual().start {
-                    codec.readOrNull(session)
-                    sentinelClosed.countDown()
-                }
-
-                listener.accept().use { acquireChannel ->
-                    val acquire = codec.read(acquireChannel)
-                    codec.write(
-                        acquireChannel,
-                        CoordinatorWireMessage(
-                            kind = CoordinatorWireKind.RESPONSE,
-                            requestId = acquire.requestId,
-                            coordinatorEpoch = EPOCH,
-                            leaseId = LEASE_ID,
-                            resourceKey = acquire.resourceKey,
-                            fence = 1,
-                        ),
-                    )
-                }
-                listener.accept().use { heartbeatChannel ->
-                    codec.read(heartbeatChannel)
-                    // Closing without a response simulates a failed short-lived heartbeat while
-                    // the long-lived sentinel session is still healthy.
-                }
-            }
-        val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint,
-                DesktopResourceKey("test/disconnect"),
-                "disconnect-test",
-                codec,
-            )
-        try {
-            val lease = client.acquire(Duration.ofSeconds(2), "test")
-
+        withMockCoordinator(
+            resourceName = "test/heartbeat-io",
+            serverScript = { server ->
+                server.acceptAcquireGrant()
+                server.acceptAndDrop(CoordinatorWireKind.HEARTBEAT)
+            },
+        ) { client, sentinelClosed ->
+            val lease = client.acquire(Duration.ofSeconds(2), "op")
             assertFailsWith<IOException> { lease.checkpoint() }
             assertTrue(
                 sentinelClosed.await(2, TimeUnit.SECONDS),
-                "heartbeat I/O failure should close the sentinel session immediately",
+                "Sentinel session must close immediately on heartbeat IO failure",
             )
-        } finally {
-            client.close()
-            listener.close()
-            serverThread.join(2_000)
-            Files.deleteIfExists(endpoint.socketPath)
-            Files.deleteIfExists(directory)
         }
     }
 
     @Test
     fun `ambiguous acquisition IO failure closes the sentinel session`() {
-        val directory = Files.createTempDirectory("spc-ca-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
-        val codec = CoordinatorWireCodec()
-        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
-        val sentinelClosed = CountDownLatch(1)
-        val serverThread =
-            Thread.ofVirtual().name("coordinator-ambiguous-acquire-test").start {
-                val session = listener.accept()
-                val sessionOpen = codec.read(session)
-                assertEquals(CoordinatorWireKind.SESSION_OPEN, sessionOpen.kind)
-                codec.write(
-                    session,
-                    CoordinatorWireMessage(
-                        kind = CoordinatorWireKind.RESPONSE,
-                        coordinatorEpoch = EPOCH,
-                    ),
-                )
-                Thread.ofVirtual().start {
-                    codec.readOrNull(session)
-                    sentinelClosed.countDown()
-                }
-
-                listener.accept().use { acquireChannel ->
-                    assertEquals(CoordinatorWireKind.ACQUIRE, codec.read(acquireChannel).kind)
-                    // The server-side state granted the request, but the response was lost.
-                }
-                listener.accept().use { cancelChannel ->
-                    assertEquals(CoordinatorWireKind.CANCEL, codec.read(cancelChannel).kind)
-                    codec.write(cancelChannel, CoordinatorWireMessage(CoordinatorWireKind.RESPONSE))
-                }
-            }
-        val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint,
-                DesktopResourceKey("test/ambiguous-acquire"),
-                "ambiguous-acquire-test",
-                codec,
-            )
-        try {
-            assertFailsWith<IOException> {
-                client.acquire(Duration.ofSeconds(2), "ambiguous acquire")
-            }
+        val cancelSeen = CountDownLatch(1)
+        withMockCoordinator(
+            resourceName = "test/ambiguous-acquire",
+            serverScript = { server ->
+                server.acceptAndDrop(CoordinatorWireKind.ACQUIRE)
+                server.acceptOptionalCancelAndAck(cancelSeen)
+            },
+        ) { client, sentinelClosed ->
+            assertFailsWith<IOException> { client.acquire(Duration.ofSeconds(2), "op") }
+            assertTrue(cancelSeen.await(2, TimeUnit.SECONDS), "Client must send CANCEL")
             assertTrue(
                 sentinelClosed.await(2, TimeUnit.SECONDS),
-                "ambiguous acquisition should close the session so an unknown grant is released",
+                "Sentinel session must close after ambiguous acquire IO failure",
             )
-        } finally {
-            client.close()
-            listener.close()
-            serverThread.join(2_000)
-            Files.deleteIfExists(endpoint.socketPath)
-            Files.deleteIfExists(directory)
         }
     }
 
     @Test
     fun `unacknowledged cancellation after interrupted acquisition closes the sentinel session`() {
-        val directory = Files.createTempDirectory("spc-ci-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
-        val codec = CoordinatorWireCodec()
-        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
-        val acquireReceived = CountDownLatch(1)
-        val sentinelClosed = CountDownLatch(1)
-        val serverThread =
-            Thread.ofVirtual().name("coordinator-interrupted-cancel-test").start {
-                val session = listener.accept()
-                assertEquals(CoordinatorWireKind.SESSION_OPEN, codec.read(session).kind)
-                codec.write(
-                    session,
-                    CoordinatorWireMessage(
-                        kind = CoordinatorWireKind.RESPONSE,
-                        coordinatorEpoch = EPOCH,
-                    ),
-                )
-                Thread.ofVirtual().start {
-                    codec.readOrNull(session)
-                    sentinelClosed.countDown()
+        val acquireRead = CountDownLatch(1)
+        withMockCoordinator(
+            resourceName = "test/interrupt-unacked-cancel",
+            serverScript = { server ->
+                server.listener.accept().use { channel ->
+                    val request = server.codec.read(channel)
+                    assertEquals(CoordinatorWireKind.ACQUIRE, request.kind)
+                    acquireRead.countDown()
+                    // Keep the ACQUIRE channel open until the interrupted client closes it so
+                    // the caller reliably observes InterruptedIOException rather than EOF.
+                    server.codec.readOrNull(channel)
                 }
+                // Drop CANCEL without response.
+                server.acceptAndDrop(CoordinatorWireKind.CANCEL)
+            },
+        ) { client, sentinelClosed ->
+            val failureRef = AtomicReference<Throwable?>()
+            val caller =
+                Thread.ofVirtual().name("interrupt-acquire-caller").start {
+                    try {
+                        client.acquire(Duration.ofSeconds(5), "op")
+                    } catch (ex: Throwable) {
+                        failureRef.set(ex)
+                    }
+                }
+            assertTrue(acquireRead.await(2, TimeUnit.SECONDS), "Server did not read ACQUIRE")
+            caller.interrupt()
+            caller.join(3_000L)
+            assertFalse(caller.isAlive, "Caller thread did not finish after interrupt")
 
-                listener.accept().use { acquireChannel ->
-                    assertEquals(CoordinatorWireKind.ACQUIRE, codec.read(acquireChannel).kind)
-                    acquireReceived.countDown()
-                    codec.readOrNull(acquireChannel)
-                }
-                listener.accept().use { cancelChannel ->
-                    assertEquals(CoordinatorWireKind.CANCEL, codec.read(cancelChannel).kind)
-                    // Closing without a response leaves cancellation unacknowledged.
-                }
-            }
-        val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint,
-                DesktopResourceKey("test/interrupted-cancel"),
-                "interrupted-cancel-test",
-                codec,
-            )
-        try {
-            val failure = CompletableFuture<Throwable>()
-            val acquireThread =
-                Thread.ofVirtual().start {
-                    failure.complete(
-                        runCatching { client.acquire(Duration.ofSeconds(2), "interrupted acquire") }
-                            .exceptionOrNull()
-                            ?: AssertionError("Interrupted acquisition unexpectedly succeeded")
-                    )
-                }
-            assertTrue(acquireReceived.await(2, TimeUnit.SECONDS))
-            acquireThread.interrupt()
-
-            assertTrue(failure.get(2, TimeUnit.SECONDS) is InterruptedIOException)
+            assertIs<InterruptedIOException>(failureRef.get())
             assertTrue(
                 sentinelClosed.await(2, TimeUnit.SECONDS),
-                "unacknowledged cancellation must fence the session and release an unknown grant",
+                "Sentinel session must close when CANCEL is unacknowledged",
             )
-        } finally {
-            client.close()
-            listener.close()
-            serverThread.join(2_000)
-            Files.deleteIfExists(endpoint.socketPath)
-            Files.deleteIfExists(directory)
         }
     }
 
     @Test
     fun `release persistence failure remains retryable on the same live session`() {
-        val directory = Files.createTempDirectory("spc-cr-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
-        val codec = CoordinatorWireCodec()
-        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
-        val sentinelClosed = CountDownLatch(1)
         val backgroundReleaseCompleted = CountDownLatch(1)
-        var acquireRequestId: String? = null
-        val serverThread =
-            Thread.ofVirtual().name("coordinator-release-error-test").start {
-                val session = listener.accept()
-                assertEquals(CoordinatorWireKind.SESSION_OPEN, codec.read(session).kind)
-                codec.write(
-                    session,
-                    CoordinatorWireMessage(
-                        kind = CoordinatorWireKind.RESPONSE,
-                        coordinatorEpoch = EPOCH,
-                    ),
-                )
-                Thread.ofVirtual().start {
-                    codec.readOrNull(session)
-                    sentinelClosed.countDown()
-                }
-
-                listener.accept().use { acquireChannel ->
-                    val acquire = codec.read(acquireChannel)
-                    acquireRequestId = acquire.requestId
-                    codec.write(
-                        acquireChannel,
-                        CoordinatorWireMessage(
-                            kind = CoordinatorWireKind.RESPONSE,
-                            requestId = acquire.requestId,
-                            coordinatorEpoch = EPOCH,
-                            leaseId = LEASE_ID,
-                            resourceKey = acquire.resourceKey,
-                            fence = 1,
-                        ),
-                    )
-                }
+        withMockCoordinator(
+            resourceName = "test/release-persistence",
+            heartbeatIntervalMillis = FAST_HEARTBEAT_INTERVAL_MILLIS,
+            serverScript = { server ->
+                val requestId = server.acceptAcquireGrant()
                 repeat(3) {
-                    listener.accept().use { releaseChannel ->
-                        val release = codec.read(releaseChannel)
+                    server.listener.accept().use { channel ->
+                        val release = server.codec.read(channel)
                         assertEquals(CoordinatorWireKind.RELEASE, release.kind)
-                        assertEquals(acquireRequestId, release.requestId)
-                        codec.write(
-                            releaseChannel,
+                        assertEquals(requestId, release.requestId)
+                        server.codec.write(
+                            channel,
                             CoordinatorWireMessage(
                                 kind = CoordinatorWireKind.RESPONSE,
                                 ok = false,
@@ -338,204 +140,264 @@ class InputCoordinatorClientDisconnectTest {
                         )
                     }
                 }
-                listener.accept().use { releaseChannel ->
-                    val release = codec.read(releaseChannel)
+                server.listener.accept().use { channel ->
+                    val release = server.codec.read(channel)
                     assertEquals(CoordinatorWireKind.RELEASE, release.kind)
-                    assertEquals(acquireRequestId, release.requestId)
-                    codec.write(
-                        releaseChannel,
-                        CoordinatorWireMessage(CoordinatorWireKind.RESPONSE),
+                    assertEquals(requestId, release.requestId)
+                    server.codec.write(
+                        channel,
+                        CoordinatorWireMessage(kind = CoordinatorWireKind.RESPONSE),
                     )
                     backgroundReleaseCompleted.countDown()
                 }
-            }
-        val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint,
-                DesktopResourceKey("test/release-error"),
-                "release-error-test",
-                codec,
-            )
-        try {
-            val lease = client.acquire(Duration.ofSeconds(2), "test")
+            },
+        ) { client, sentinelClosed ->
+            val lease = client.acquire(Duration.ofSeconds(2), "op")
 
             val failure = assertFailsWith<InputCoordinatorException> { lease.close() }
             assertEquals("RECOVERY_PERSISTENCE_FAILED", failure.errorCode)
             assertFalse(
-                sentinelClosed.await(200, TimeUnit.MILLISECONDS),
-                "retryable persistence failure closed the sentinel session",
+                sentinelClosed.await(100, TimeUnit.MILLISECONDS),
+                "Sentinel session must stay open while release retry is pending",
             )
 
             client.close()
-
-            assertFalse(lease.isValid())
+            assertFalse(lease.isValid(), "Lease must be invalid after close")
             assertTrue(
                 backgroundReleaseCompleted.await(3, TimeUnit.SECONDS),
-                "client did not retry the persisted release in the background",
+                "Background retry did not complete",
             )
             assertTrue(
                 sentinelClosed.await(3, TimeUnit.SECONDS),
-                "requested session close did not wait for release acknowledgement",
+                "Sentinel session must close once pending release is acknowledged",
             )
-        } finally {
-            client.close()
-            listener.close()
-            serverThread.join(2_000)
-            Files.deleteIfExists(endpoint.socketPath)
-            Files.deleteIfExists(directory)
         }
     }
 
     @Test
     fun `release IO failure retries before closing the sentinel session`() {
-        val directory = Files.createTempDirectory("spc-rr-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
-        val codec = CoordinatorWireCodec()
-        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
-        val sentinelClosed = CountDownLatch(1)
-        val retryReceived = CountDownLatch(1)
-        val serverThread =
-            Thread.ofVirtual().name("coordinator-release-retry-test").start {
-                val session = listener.accept()
-                assertEquals(CoordinatorWireKind.SESSION_OPEN, codec.read(session).kind)
-                codec.write(
-                    session,
-                    CoordinatorWireMessage(
-                        kind = CoordinatorWireKind.RESPONSE,
-                        coordinatorEpoch = EPOCH,
-                    ),
-                )
-                Thread.ofVirtual().start {
-                    codec.readOrNull(session)
-                    sentinelClosed.countDown()
+        withMockCoordinator(
+            resourceName = "test/release-io-retry",
+            serverScript = { server ->
+                val requestId = server.acceptAcquireGrant()
+                server.acceptAndDrop(CoordinatorWireKind.RELEASE) { release ->
+                    assertEquals(requestId, release.requestId)
                 }
-
-                var acquireRequestId: String? = null
-                listener.accept().use { acquireChannel ->
-                    val acquire = codec.read(acquireChannel)
-                    acquireRequestId = acquire.requestId
-                    codec.write(
-                        acquireChannel,
-                        CoordinatorWireMessage(
-                            kind = CoordinatorWireKind.RESPONSE,
-                            requestId = acquire.requestId,
-                            coordinatorEpoch = EPOCH,
-                            leaseId = LEASE_ID,
-                            resourceKey = acquire.resourceKey,
-                            fence = 1,
-                        ),
-                    )
-                }
-                listener.accept().use { firstReleaseChannel ->
-                    val release = codec.read(firstReleaseChannel)
-                    assertEquals(CoordinatorWireKind.RELEASE, release.kind)
-                    assertEquals(acquireRequestId, release.requestId)
-                    // Drop the operation connection without a response. The sentinel is healthy,
-                    // so the client can safely retry this exact request-correlated release.
-                }
-                listener.accept().use { retryChannel ->
-                    val retry = codec.read(retryChannel)
-                    assertEquals(CoordinatorWireKind.RELEASE, retry.kind)
-                    assertEquals(acquireRequestId, retry.requestId)
-                    codec.write(retryChannel, CoordinatorWireMessage(CoordinatorWireKind.RESPONSE))
-                    retryReceived.countDown()
-                }
-            }
-        val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint,
-                DesktopResourceKey("test/release-retry"),
-                "release-retry-test",
-                codec,
-            )
-        try {
-            client.acquire(Duration.ofSeconds(2), "test").close()
-
-            assertTrue(retryReceived.await(2, TimeUnit.SECONDS), "release was not retried")
+                server.acceptReleaseAndAck(expectedRequestId = requestId)
+            },
+        ) { client, sentinelClosed ->
+            val lease = client.acquire(Duration.ofSeconds(2), "op")
+            lease.close()
             assertFalse(
-                sentinelClosed.await(200, TimeUnit.MILLISECONDS),
-                "a successful release retry should keep the sentinel session open",
+                sentinelClosed.await(150, TimeUnit.MILLISECONDS),
+                "Sentinel session must remain open when release retry succeeds",
             )
-        } finally {
-            client.close()
-            listener.close()
-            serverThread.join(2_000)
-            Files.deleteIfExists(endpoint.socketPath)
-            Files.deleteIfExists(directory)
         }
     }
 
     @Test
     fun `release IO failure after retry fails the lease owner and fences the session`() {
-        val directory = Files.createTempDirectory("spc-rf-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
+        withMockCoordinator(
+            resourceName = "test/release-io-exhausted",
+            serverScript = { server ->
+                val requestId = server.acceptAcquireGrant()
+                repeat(2) {
+                    server.acceptAndDrop(CoordinatorWireKind.RELEASE) { release ->
+                        assertEquals(requestId, release.requestId)
+                    }
+                }
+            },
+        ) { client, sentinelClosed ->
+            val lease = client.acquire(Duration.ofSeconds(2), "op")
+            assertFailsWith<EOFException> { lease.close() }
+            assertFalse(lease.isValid(), "Lease must be invalidated after failed release")
+            assertTrue(
+                sentinelClosed.await(2, TimeUnit.SECONDS),
+                "Sentinel session must close after release retry fails",
+            )
+        }
+    }
+
+    @Test
+    fun `closing a reentrant lease preserves heartbeats for the outer lease`() {
+        val heartbeatsAfterNestedClose = CountDownLatch(2)
+        withMockCoordinator(
+            resourceName = "test/reentrant-heartbeat",
+            heartbeatIntervalMillis = FAST_HEARTBEAT_INTERVAL_MILLIS,
+            serverScript = { server ->
+                val outerRequestId = server.acceptAcquireGrant()
+                val nestedRequestId = server.acceptAcquireGrant()
+                var nestedReleased = false
+                var done = false
+                while (!done) {
+                    val channel = runCatching { server.listener.accept() }.getOrNull()
+                    if (channel == null) {
+                        done = true
+                    } else {
+                        done = channel.use {
+                            val message = server.codec.readOrNull(it) ?: return@use false
+                            when (message.kind) {
+                                CoordinatorWireKind.HEARTBEAT -> {
+                                    if (nestedReleased) heartbeatsAfterNestedClose.countDown()
+                                    server.codec.write(
+                                        it,
+                                        CoordinatorWireMessage(kind = CoordinatorWireKind.RESPONSE),
+                                    )
+                                    false
+                                }
+                                CoordinatorWireKind.RELEASE -> {
+                                    val expected =
+                                        if (!nestedReleased) nestedRequestId else outerRequestId
+                                    assertEquals(expected, message.requestId)
+                                    server.codec.write(
+                                        it,
+                                        CoordinatorWireMessage(kind = CoordinatorWireKind.RESPONSE),
+                                    )
+                                    if (!nestedReleased) {
+                                        nestedReleased = true
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                }
+                                else -> error("Unexpected coordinator message: ${message.kind}")
+                            }
+                        }
+                    }
+                }
+            },
+        ) { client, _ ->
+            val outer = client.acquire(Duration.ofSeconds(2), "outer")
+            val nested = client.acquire(Duration.ofSeconds(2), "nested")
+            assertEquals(outer.token, nested.token)
+
+            nested.close()
+            assertTrue(
+                heartbeatsAfterNestedClose.await(2, TimeUnit.SECONDS),
+                "Client stopped sending periodic heartbeats after closing nested reentrant lease",
+            )
+            assertTrue(outer.isValid(), "Outer lease must remain valid after nested close")
+            outer.checkpoint()
+            outer.close()
+        }
+    }
+
+    private fun withMockCoordinator(
+        resourceName: String,
+        heartbeatIntervalMillis: Long = DEFAULT_HEARTBEAT_INTERVAL_MILLIS,
+        serverScript: (MockCoordinatorServer) -> Unit,
+        block: (LocalInputCoordinatorClient, CountDownLatch) -> Unit,
+    ) {
+        val dir: Path = Files.createTempDirectory("spc-disc-")
+        val endpoint = CoordinatorEndpoint(dir, dir.resolve("c.sock"))
         val codec = CoordinatorWireCodec()
         val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
         listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
         val sentinelClosed = CountDownLatch(1)
+        val mockServer = MockCoordinatorServer(listener, codec, sentinelClosed)
         val serverThread =
-            Thread.ofVirtual().name("coordinator-release-failure-test").start {
-                val session = listener.accept()
-                assertEquals(CoordinatorWireKind.SESSION_OPEN, codec.read(session).kind)
-                codec.write(
-                    session,
-                    CoordinatorWireMessage(
-                        kind = CoordinatorWireKind.RESPONSE,
-                        coordinatorEpoch = EPOCH,
-                    ),
-                )
-                Thread.ofVirtual().start {
-                    codec.readOrNull(session)
-                    sentinelClosed.countDown()
-                }
-                listener.accept().use { acquireChannel ->
-                    val acquire = codec.read(acquireChannel)
-                    codec.write(
-                        acquireChannel,
-                        CoordinatorWireMessage(
-                            kind = CoordinatorWireKind.RESPONSE,
-                            requestId = acquire.requestId,
-                            coordinatorEpoch = EPOCH,
-                            leaseId = LEASE_ID,
-                            resourceKey = acquire.resourceKey,
-                            fence = 1,
-                        ),
-                    )
-                }
-                repeat(2) {
-                    listener.accept().use { releaseChannel ->
-                        assertEquals(CoordinatorWireKind.RELEASE, codec.read(releaseChannel).kind)
-                    }
+            Thread.ofVirtual().name("mock-coord-$resourceName").start {
+                runCatching {
+                    mockServer.acceptSession()
+                    serverScript(mockServer)
                 }
             }
         val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint,
-                DesktopResourceKey("test/release-failure"),
-                "release-failure-test",
-                codec,
+            LocalInputCoordinatorClient.connectForTest(
+                endpoint = endpoint,
+                resourceKey = DesktopResourceKey(resourceName),
+                ownerLabel = "disconnect-test",
+                codec = codec,
+                heartbeatIntervalMillis = heartbeatIntervalMillis,
             )
         try {
-            val lease = client.acquire(Duration.ofSeconds(2), "test")
-
-            assertFailsWith<java.io.EOFException> { lease.close() }
-            assertFalse(lease.isValid())
-            assertTrue(
-                sentinelClosed.await(2, TimeUnit.SECONDS),
-                "an ambiguous release must fence its session rather than unfence an unknown holder",
-            )
+            block(client, sentinelClosed)
         } finally {
-            client.close()
-            listener.close()
-            serverThread.join(2_000)
-            Files.deleteIfExists(endpoint.socketPath)
-            Files.deleteIfExists(directory)
+            runCatching { client.close() }
+            runCatching { listener.close() }
+            serverThread.join(2_000L)
+            runCatching { Files.deleteIfExists(endpoint.socketPath) }
+            runCatching { Files.deleteIfExists(dir) }
+        }
+    }
+
+    private class MockCoordinatorServer(
+        val listener: ServerSocketChannel,
+        val codec: CoordinatorWireCodec,
+        private val sentinelClosed: CountDownLatch,
+    ) {
+        fun acceptSession() {
+            val session: SocketChannel = listener.accept()
+            assertEquals(CoordinatorWireKind.SESSION_OPEN, codec.read(session).kind)
+            codec.write(
+                session,
+                CoordinatorWireMessage(
+                    kind = CoordinatorWireKind.RESPONSE,
+                    coordinatorEpoch = EPOCH,
+                ),
+            )
+            Thread.ofVirtual().name("mock-coord-sentinel").start {
+                runCatching { codec.readOrNull(session) }
+                runCatching { session.close() }
+                sentinelClosed.countDown()
+            }
+        }
+
+        fun acceptAcquireGrant(inspect: (CoordinatorWireMessage) -> Unit = {}): String =
+            listener.accept().use { channel ->
+                val acquire = codec.read(channel)
+                assertEquals(CoordinatorWireKind.ACQUIRE, acquire.kind)
+                inspect(acquire)
+                codec.write(
+                    channel,
+                    CoordinatorWireMessage(
+                        kind = CoordinatorWireKind.RESPONSE,
+                        requestId = acquire.requestId,
+                        coordinatorEpoch = EPOCH,
+                        leaseId = LEASE_ID,
+                        resourceKey = acquire.resourceKey,
+                        fence = 1,
+                    ),
+                )
+                requireNotNull(acquire.requestId)
+            }
+
+        fun acceptReleaseAndAck(expectedRequestId: String? = null) {
+            listener.accept().use { channel ->
+                val release = codec.read(channel)
+                assertEquals(CoordinatorWireKind.RELEASE, release.kind)
+                if (expectedRequestId != null) {
+                    assertEquals(expectedRequestId, release.requestId)
+                }
+                codec.write(channel, CoordinatorWireMessage(kind = CoordinatorWireKind.RESPONSE))
+            }
+        }
+
+        fun acceptAndDrop(
+            expectedKind: CoordinatorWireKind,
+            inspect: (CoordinatorWireMessage) -> Unit = {},
+        ) {
+            listener.accept().use { channel ->
+                val message = codec.read(channel)
+                assertEquals(expectedKind, message.kind)
+                inspect(message)
+            }
+        }
+
+        fun acceptOptionalCancelAndAck(seen: CountDownLatch) {
+            listener.accept().use { channel ->
+                val message = codec.read(channel)
+                assertEquals(CoordinatorWireKind.CANCEL, message.kind)
+                seen.countDown()
+                codec.write(channel, CoordinatorWireMessage(kind = CoordinatorWireKind.RESPONSE))
+            }
         }
     }
 
     private companion object {
-        const val EPOCH: String = "test-epoch"
-        const val LEASE_ID: String = "test-lease"
+        const val EPOCH: String = "disconnect-epoch"
+        const val LEASE_ID: String = "disconnect-lease"
+        const val DEFAULT_HEARTBEAT_INTERVAL_MILLIS: Long = 1_000L
+        const val FAST_HEARTBEAT_INTERVAL_MILLIS: Long = 50L
     }
 }

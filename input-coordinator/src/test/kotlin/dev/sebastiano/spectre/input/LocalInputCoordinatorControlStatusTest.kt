@@ -9,98 +9,130 @@ import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.channels.ServerSocketChannel
 import java.nio.file.Files
-import java.util.concurrent.CompletableFuture
+import java.nio.file.Path
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class LocalInputCoordinatorControlStatusTest {
     @Test
     fun `status propagates EOF after connecting to a coordinator`() {
-        withServer { endpoint, server ->
-            val accepter =
-                Thread.ofVirtual().start { server.accept().use { CoordinatorWireCodec().read(it) } }
-
-            assertFailsWith<EOFException> {
-                LocalInputCoordinatorControl(endpoint).status(DesktopResourceKey("test/status-eof"))
+        withCoordinatorSocket { endpoint, listener, codec ->
+            val requestRead = CountDownLatch(1)
+            val server =
+                Thread.ofVirtual().name("ctl-status-eof").start {
+                    runCatching {
+                        listener.accept().use { channel ->
+                            codec.readOrNull(channel)
+                            requestRead.countDown()
+                        }
+                    }
+                }
+            try {
+                val control = LocalInputCoordinatorControl(endpoint, codec)
+                assertFailsWith<EOFException> { control.status(RESOURCE_KEY) }
+                assertTrue(requestRead.await(2, TimeUnit.SECONDS), "Server did not read request")
+            } finally {
+                server.join(2_000L)
             }
-            accepter.join()
         }
     }
 
     @Test
     fun `status propagates timeout after connecting to an unresponsive coordinator`() {
-        withServer { endpoint, server ->
+        withCoordinatorSocket { endpoint, listener, codec ->
             val requestRead = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            val accepter =
-                Thread.ofVirtual().start {
-                    server.accept().use {
-                        CoordinatorWireCodec().read(it)
-                        requestRead.countDown()
-                        release.await()
+            val releaseServer = CountDownLatch(1)
+            val server =
+                Thread.ofVirtual().name("ctl-status-timeout").start {
+                    runCatching {
+                        listener.accept().use { channel ->
+                            codec.readOrNull(channel)
+                            requestRead.countDown()
+                            releaseServer.await(10, TimeUnit.SECONDS)
+                        }
                     }
                 }
             try {
-                assertFailsWith<SocketTimeoutException> {
-                    LocalInputCoordinatorControl(endpoint)
-                        .status(DesktopResourceKey("test/status-timeout"))
-                }
-                assertTrue(requestRead.await(1, TimeUnit.SECONDS))
+                val control =
+                    LocalInputCoordinatorControl(
+                        endpoint,
+                        controlResponseTimeout = Duration.ofMillis(150),
+                        codec = codec,
+                    )
+                assertFailsWith<SocketTimeoutException> { control.status(RESOURCE_KEY) }
+                assertTrue(requestRead.await(2, TimeUnit.SECONDS), "Server did not read request")
             } finally {
-                release.countDown()
-                accepter.join()
+                releaseServer.countDown()
+                server.join(2_000L)
             }
         }
     }
 
     @Test
     fun `status preserves caller interruption instead of reporting absence`() {
-        withServer { endpoint, server ->
-            val accepted = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            val accepter =
-                Thread.ofVirtual().start {
-                    server.accept().use {
-                        accepted.countDown()
-                        release.await()
+        withCoordinatorSocket { endpoint, listener, codec ->
+            val connected = CountDownLatch(1)
+            val releaseServer = CountDownLatch(1)
+            val server =
+                Thread.ofVirtual().name("ctl-status-interrupt").start {
+                    runCatching {
+                        listener.accept().use { channel ->
+                            connected.countDown()
+                            codec.readOrNull(channel)
+                            releaseServer.await(10, TimeUnit.SECONDS)
+                        }
                     }
                 }
-            val failure = CompletableFuture<Throwable>()
+            val failureRef = AtomicReference<Throwable?>()
+            val interruptPreserved = AtomicBoolean(false)
             val caller =
-                Thread.ofVirtual().start {
-                    failure.complete(
-                        runCatching {
-                            LocalInputCoordinatorControl(endpoint)
-                                .status(DesktopResourceKey("test/status-interrupted"))
-                        }
-                            .exceptionOrNull()
-                            ?: AssertionError("Interrupted status unexpectedly succeeded")
-                    )
+                Thread.ofVirtual().name("ctl-status-caller").start {
+                    try {
+                        LocalInputCoordinatorControl(endpoint, codec).status(RESOURCE_KEY)
+                    } catch (ex: Throwable) {
+                        failureRef.set(ex)
+                        interruptPreserved.set(Thread.currentThread().isInterrupted)
+                    }
                 }
-            assertTrue(accepted.await(2, TimeUnit.SECONDS))
-            caller.interrupt()
-
-            assertTrue(failure.get(2, TimeUnit.SECONDS) is InterruptedIOException)
-            assertTrue(caller.isInterrupted)
-            release.countDown()
-            accepter.join()
+            try {
+                assertTrue(connected.await(2, TimeUnit.SECONDS), "Caller did not connect")
+                caller.interrupt()
+                caller.join(2_000L)
+                assertIs<InterruptedIOException>(failureRef.get())
+                assertTrue(interruptPreserved.get(), "Caller interrupt flag must stay set")
+            } finally {
+                releaseServer.countDown()
+                caller.join(2_000L)
+                server.join(2_000L)
+            }
         }
     }
 
-    private fun withServer(block: (CoordinatorEndpoint, ServerSocketChannel) -> Unit) {
-        val directory = Files.createTempDirectory("spc-status-")
-        val endpoint = CoordinatorEndpoint(directory, directory.resolve("coordinator.sock"))
-        ServerSocketChannel.open(StandardProtocolFamily.UNIX).use { server ->
-            try {
-                server.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
-                block(endpoint, server)
-            } finally {
-                Files.deleteIfExists(endpoint.socketPath)
-                Files.deleteIfExists(directory)
-            }
+    private fun withCoordinatorSocket(
+        block: (CoordinatorEndpoint, ServerSocketChannel, CoordinatorWireCodec) -> Unit
+    ) {
+        val dir: Path = Files.createTempDirectory("spc-ctl-")
+        val endpoint = CoordinatorEndpoint(dir, dir.resolve("c.sock"))
+        val codec = CoordinatorWireCodec()
+        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+        listener.bind(UnixDomainSocketAddress.of(endpoint.socketPath))
+        try {
+            block(endpoint, listener, codec)
+        } finally {
+            runCatching { listener.close() }
+            runCatching { Files.deleteIfExists(endpoint.socketPath) }
+            runCatching { Files.deleteIfExists(dir) }
         }
+    }
+
+    private companion object {
+        val RESOURCE_KEY: DesktopResourceKey = DesktopResourceKey("test/control-status")
     }
 }
