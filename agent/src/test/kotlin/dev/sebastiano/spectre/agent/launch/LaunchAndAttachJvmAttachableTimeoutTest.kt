@@ -4,91 +4,101 @@ package dev.sebastiano.spectre.agent.launch
 
 import dev.sebastiano.spectre.agent.ExperimentalSpectreAgentApi
 import java.nio.file.Files
-import java.nio.file.Paths
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.io.TempDir
 
 /**
- * #386: Gradle-ish JVM_ATTACHABLE timeout remains actionable — stage name, name filter, and
- * prod-like launch guidance. Uses a short-lived sleep client so the test stays fast; the expanded
- * default 120s budget is covered by [LaunchStageTimeoutsTest] + [LaunchAndAttach] wiring.
+ * Verifies #386 diagnostics when a Gradle-ish client remains alive past `jvmAttachableMs` with no
+ * matching app JVM discovered.
  */
 class LaunchAndAttachJvmAttachableTimeoutTest {
+    @TempDir lateinit var tempDir: Path
 
     @Test
-    fun `gradleish live client timeout message is actionable`() {
-        val captureDir = Files.createTempDirectory("spectre-launch-jvm-attach-timeout-")
-        val isWindows =
-            System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
-        // Stay alive longer than the stage budget so we hit JVM_ATTACHABLE (client live, no
-        // matching app), not PROCESS_ALIVE. Command basename must look Gradle-ish.
-        val command =
-            if (isWindows) {
-                val bat =
-                    Paths.get(captureDir.toString(), "gradlew.bat").also {
-                        // Prefer ping over `timeout`: under non-console redirected I/O, Windows
-                        // `timeout` can abort immediately (same as
-                        // LaunchAndAttachGradleClientDeathTest).
-                        // ~30s live client so we hit JVM_ATTACHABLE, not PROCESS_ALIVE.
-                        Files.writeString(
-                            it,
-                            """
-                            @echo off
-                            ping -n 31 127.0.0.1 >nul
-                            """
-                                .trimIndent() + "\r\n",
-                        )
-                    }
-                listOf(bat.toString(), ":app:run")
-            } else {
-                val sh =
-                    Paths.get(captureDir.toString(), "gradlew").also {
-                        Files.writeString(it, "#!/bin/sh\nsleep 30\n")
-                        it.toFile().setExecutable(true)
-                    }
-                listOf(sh.toString(), ":app:run")
-            }
-        val filter = "NoSuchMainClass_issue386_timeout"
+    fun `live gradle client without matching app jvm throws actionable jvm attachable timeout`() {
+        val windows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        val launcher = createSleepingGradleLauncher(tempDir, windows)
+        val captureDir = tempDir.resolve("capture")
+        val nameFilter = "NoSuchMainClass_issue386_timeout_test"
+        val jvmAttachableMs = 300L
+
         val ex =
             assertFailsWith<JvmNotAttachableException> {
                 LaunchAndAttach.launch(
                     LaunchSpec(
-                        command = command,
+                        command = listOf(launcher.toString(), ":app:run"),
                         captureDirectory = captureDir,
-                        appJvmNameFilter = filter,
+                        appJvmNameFilter = nameFilter,
                         stageTimeouts =
                             LaunchStageTimeouts(
-                                processAliveMs = 2_000,
-                                jvmAttachableMs = 1_500,
-                                agentBootstrapMs = 2_000,
-                                firstWindowMs = 2_000,
+                                processAliveMs = 350L,
+                                jvmAttachableMs = jvmAttachableMs,
+                                agentBootstrapMs = 1_000L,
+                                firstWindowMs = 1_000L,
                             ),
-                    )
+                    ),
+                    warningSink = {},
                 )
             }
+
         assertEquals(LaunchStage.JVM_ATTACHABLE, ex.stage)
-        assertEquals(1_500, ex.timeoutMs)
-        val msg = ex.message!!
-        assertTrue(msg.contains("JVM_ATTACHABLE"), "stage in message: $msg")
-        assertTrue(msg.contains("1500") || msg.contains("1_500"), "timeout in message: $msg")
-        assertTrue(msg.contains(filter) || msg.contains("nameFilter"), "name filter: $msg")
+        assertEquals(jvmAttachableMs, ex.timeoutMs)
+        val message = ex.message.orEmpty()
+        assertTrue("JVM_ATTACHABLE" in message, "Expected JVM_ATTACHABLE in message: $message")
         assertTrue(
-            msg.contains("prod-like", ignoreCase = true) ||
-                msg.contains("java -jar", ignoreCase = true) ||
-                msg.contains("installDist", ignoreCase = true),
-            "prefer non-Gradle guidance: $msg",
+            jvmAttachableMs.toString() in message ||
+                formatWithUnderscores(jvmAttachableMs) in message,
+            "Expected timeout $jvmAttachableMs in message: $message",
         )
         assertTrue(
-            msg.contains("app-name", ignoreCase = true) ||
-                msg.contains("--app-name") ||
-                msg.contains("nameFilter"),
-            "app-name guidance: $msg",
+            nameFilter in message || "nameFilter" in message,
+            "Expected nameFilter '$nameFilter' in message: $message",
         )
         assertTrue(
-            msg.contains("[spectre-launch-discovery]"),
-            "timeout must include a last-poll discovery snapshot: $msg",
+            message.contains("prod-like", ignoreCase = true) ||
+                message.contains("java -jar", ignoreCase = true) ||
+                message.contains("installDist", ignoreCase = true),
+            "Expected non-Gradle launch guidance in message: $message",
+        )
+        assertTrue(
+            message.contains("app-name", ignoreCase = true) ||
+                message.contains("--app-name", ignoreCase = true) ||
+                message.contains("nameFilter", ignoreCase = true),
+            "Expected app-name guidance in message: $message",
+        )
+        assertTrue(
+            "[spectre-launch-discovery]" in message,
+            "Expected last-poll discovery snapshot in message: $message",
         )
     }
+
+    private fun createSleepingGradleLauncher(dir: Path, windows: Boolean): Path =
+        if (windows) {
+            dir.resolve("gradlew.bat").also { script ->
+                Files.writeString(
+                    script,
+                    "@echo off\r\n" + "ping -n 11 127.0.0.1 >nul\r\n" + "exit /b 0\r\n",
+                )
+            }
+        } else {
+            dir.resolve("gradlew").also { script ->
+                Files.writeString(script, "#!/bin/sh\n" + "sleep 10\n")
+                Files.setPosixFilePermissions(
+                    script,
+                    setOf(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE,
+                    ),
+                )
+            }
+        }
+
+    private fun formatWithUnderscores(value: Long): String =
+        value.toString().reversed().chunked(3).joinToString("_").reversed()
 }

@@ -117,6 +117,7 @@ private constructor(
     public val coordinatorEpoch: String,
     private val codec: CoordinatorWireCodec,
     private val heartbeatExecutor: ScheduledExecutorService,
+    private val heartbeatIntervalMillis: Long = HEARTBEAT_INTERVAL_MILLIS,
 ) : AutoCloseable {
     private val connected = AtomicBoolean(true)
     private val closeRequested = AtomicBoolean()
@@ -135,8 +136,8 @@ private constructor(
         }
         heartbeatExecutor.scheduleWithFixedDelay(
             ::heartbeatAll,
-            HEARTBEAT_INTERVAL_MILLIS,
-            HEARTBEAT_INTERVAL_MILLIS,
+            heartbeatIntervalMillis,
+            heartbeatIntervalMillis,
             TimeUnit.MILLISECONDS,
         )
     }
@@ -503,6 +504,25 @@ private constructor(
             resourceKey: DesktopResourceKey,
             ownerLabel: String? = null,
             codec: CoordinatorWireCodec = CoordinatorWireCodec(),
+        ): LocalInputCoordinatorClient =
+            connectInternal(endpoint, resourceKey, ownerLabel, codec, HEARTBEAT_INTERVAL_MILLIS)
+
+        @Throws(IOException::class)
+        internal fun connectForTest(
+            endpoint: CoordinatorEndpoint,
+            resourceKey: DesktopResourceKey,
+            ownerLabel: String? = null,
+            codec: CoordinatorWireCodec = CoordinatorWireCodec(),
+            heartbeatIntervalMillis: Long = HEARTBEAT_INTERVAL_MILLIS,
+        ): LocalInputCoordinatorClient =
+            connectInternal(endpoint, resourceKey, ownerLabel, codec, heartbeatIntervalMillis)
+
+        private fun connectInternal(
+            endpoint: CoordinatorEndpoint,
+            resourceKey: DesktopResourceKey,
+            ownerLabel: String?,
+            codec: CoordinatorWireCodec,
+            heartbeatIntervalMillis: Long,
         ): LocalInputCoordinatorClient {
             val clientId = UUID.randomUUID().toString()
             val processId = ProcessHandle.current().pid()
@@ -558,6 +578,7 @@ private constructor(
                         coordinatorEpoch = requireNotNull(response.coordinatorEpoch),
                         codec = codec,
                         heartbeatExecutor = daemonScheduler(),
+                        heartbeatIntervalMillis = heartbeatIntervalMillis,
                     )
                 sessionTransferred = true
                 return client
@@ -583,10 +604,23 @@ private constructor(
 
 /** Observe/revoke client that never launches a missing coordinator. */
 @ExperimentalSpectreInputCoordinationApi
-public class LocalInputCoordinatorControl(
+public class LocalInputCoordinatorControl
+private constructor(
     private val endpoint: CoordinatorEndpoint,
-    private val codec: CoordinatorWireCodec = CoordinatorWireCodec(),
+    private val codec: CoordinatorWireCodec,
+    private val controlResponseTimeout: Duration,
 ) {
+    public constructor(
+        endpoint: CoordinatorEndpoint,
+        codec: CoordinatorWireCodec = CoordinatorWireCodec(),
+    ) : this(endpoint, codec, CONTROL_RESPONSE_TIMEOUT)
+
+    internal constructor(
+        endpoint: CoordinatorEndpoint,
+        controlResponseTimeout: Duration,
+        codec: CoordinatorWireCodec = CoordinatorWireCodec(),
+    ) : this(endpoint, codec, controlResponseTimeout)
+
     /** Returns cleanly when no coordinator is accepting connections. */
     public fun status(resourceKey: DesktopResourceKey): CoordinatorControlResult {
         val response =
@@ -673,7 +707,7 @@ public class LocalInputCoordinatorControl(
         val channel = SocketChannel.open(StandardProtocolFamily.UNIX)
         try {
             try {
-                runCoordinatorIo(CONTROL_RESPONSE_TIMEOUT) {
+                runCoordinatorIo(controlResponseTimeout) {
                     channel.connect(UnixDomainSocketAddress.of(path))
                 }
             } catch (interrupted: InterruptedIOException) {
@@ -685,7 +719,7 @@ public class LocalInputCoordinatorControl(
                 }
                 throw failure
             }
-            return runCoordinatorIo(CONTROL_RESPONSE_TIMEOUT) {
+            return runCoordinatorIo(controlResponseTimeout) {
                 codec.write(channel, message)
                 codec.read(channel)
             }

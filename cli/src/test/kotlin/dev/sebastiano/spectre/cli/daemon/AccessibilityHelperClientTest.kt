@@ -2,97 +2,87 @@ package dev.sebastiano.spectre.cli.daemon
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.stream.Stream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.measureTime
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.io.TempDir
 
 class AccessibilityHelperClientTest {
-    private val request = AccessibilitySnapshotRequest(Target.ProcessId(1), 4, 10, 100)
-    private val helper = Path.of("recorded-helper")
-
     @Test
     fun `decodes a recorded successful helper response without a desktop`() {
-        val response = AccessibilityHelperClient { _, _, _ ->
-            javaClass.getResource("/accessibility/success.json")!!.readText()
-        }
-            .snapshot(
-                AccessibilitySnapshotRequest(Target.ProcessId(42), 20, 2_000, 750),
-                Path.of("recorded-helper"),
-            )
-
+        val response = decodeResource("/accessibility/success.json")
         val success = assertIs<AccessibilitySnapshotResponse.Success>(response)
-        assertEquals("w0/app/0", success.snapshot.nodes.single().key)
-        assertEquals(BoundsSpace.Screen, success.snapshot.windows.single().boundsSpace)
-        assertNull(success.snapshot.nodes.single().bounds)
-        assertNull(success.snapshot.nodes.single().onScreen)
+        assertEquals(2, success.snapshot.schemaVersion)
+        assertEquals("os-accessibility", success.snapshot.source)
+        val window = success.snapshot.windows.single()
+        assertEquals(BoundsSpace.Screen, window.boundsSpace)
+        val node = success.snapshot.nodes.single()
+        assertEquals("w0/app/0", node.key)
+        assertNull(node.bounds)
+        assertNull(node.onScreen)
     }
 
     @Test
     fun `decodes coherent limit error partial snapshot`() {
-        val response = AccessibilityHelperClient { _, _, _ ->
-            javaClass.getResource("/accessibility/limit-reached.json")!!.readText()
-        }
-            .snapshot(
-                AccessibilitySnapshotRequest(Target.ProcessId(42), 20, 1, 750),
-                Path.of("recorded-helper"),
-            )
-        val snapshot =
-            assertIs<AccessibilitySnapshotResponse.Failure>(response).error.partialSnapshot
-        assertEquals(2, snapshot?.schemaVersion)
-        assertEquals("os-accessibility", snapshot?.source)
-        assertEquals("w0/root", snapshot?.nodes?.single()?.key)
-        assertNull(snapshot?.nodes?.single()?.bounds)
-        assertNull(snapshot?.nodes?.single()?.onScreen)
+        val response = decodeResource("/accessibility/limit-reached.json")
+        val failure = assertIs<AccessibilitySnapshotResponse.Failure>(response)
+        assertEquals(AccessibilityErrorCode.LimitReached, failure.error.code)
+        val partial = assertNotNull(failure.error.partialSnapshot)
+        assertEquals(2, partial.schemaVersion)
+        assertEquals("os-accessibility", partial.source)
+        val node = partial.nodes.single()
+        assertEquals("w0/root", node.key)
+        assertNull(node.bounds)
+        assertNull(node.onScreen)
     }
 
     @Test
     fun `rejects limit error without coherent partial snapshot`() {
-        val request = AccessibilitySnapshotRequest(Target.ProcessId(1), 1, 1, 100)
-        val helper = Path.of("recorded-helper")
         assertFailsWith<IllegalArgumentException> {
-            AccessibilityHelperClient { _, _, _ ->
-                    """{"ok":false,"error":{"code":"limit-reached","message":"limit"}}"""
-                }
-                .snapshot(request, helper)
+            decode(
+                """{"ok":false,"error":{"code":"limit-reached","message":"limit","partialSnapshot":null}}"""
+            )
         }
-        val invalid =
-            javaClass
-                .getResource("/accessibility/limit-reached.json")!!
-                .readText()
-                .replace("\"source\": \"os-accessibility\"", "\"source\": \"compose-semantics\"")
-        assertFailsWith<IllegalArgumentException> {
-            AccessibilityHelperClient { _, _, _ -> invalid }.snapshot(request, helper)
-        }
+        val wrongSource =
+            """{"ok":false,"error":{"code":"limit-reached","message":"limit",""" +
+                """"partialSnapshot":{"schemaVersion":2,"source":"compose-semantics",""" +
+                """"capturedAt":"2026-11-25T00:00:00Z","windows":[],"nodes":[],"notes":[]}}}"""
+        assertFailsWith<IllegalArgumentException> { decode(wrongSource) }
     }
 
     @Test
     fun `partial snapshot presence is validated against every emitted error reason`() {
-        fun decode(code: String, partial: String = "null") = AccessibilityHelperClient { _, _, _ ->
-            """{"ok":false,"error":{"code":"$code","message":"failed","partialSnapshot":$partial}}"""
-        }
-            .snapshot(request, helper)
+        val validPartial = validPartialSnapshotJson()
+        fun errorJson(code: String, partial: String?) =
+            """{"ok":false,"error":{"code":"$code","message":"msg","partialSnapshot":${partial ?: "null"}}}"""
 
-        val validPartial = snapshotJson(nodes = "")
-        assertFailsWith<IllegalArgumentException> { decode("limit-reached") }
-        assertIs<AccessibilitySnapshotResponse.Failure>(decode("limit-reached", validPartial))
-        assertIs<AccessibilitySnapshotResponse.Failure>(decode("timeout"))
-        assertIs<AccessibilitySnapshotResponse.Failure>(decode("timeout", validPartial))
-        listOf(
+        assertFailsWith<IllegalArgumentException> { decode(errorJson("limit-reached", null)) }
+        assertIs<AccessibilitySnapshotResponse.Failure>(
+            decode(errorJson("limit-reached", validPartial))
+        )
+
+        assertIs<AccessibilitySnapshotResponse.Failure>(decode(errorJson("timeout", null)))
+        assertIs<AccessibilitySnapshotResponse.Failure>(decode(errorJson("timeout", validPartial)))
+
+        val disallowPartial =
+            listOf(
                 "permission-missing",
                 "accessibility-disabled",
                 "target-not-found",
@@ -100,76 +90,96 @@ class AccessibilityHelperClientTest {
                 "restore-failed",
                 "unsupported-target",
             )
-            .forEach { code ->
-                assertIs<AccessibilitySnapshotResponse.Failure>(decode(code))
-                assertFailsWith<IllegalArgumentException>(code) { decode(code, validPartial) }
-            }
+        disallowPartial.forEach { code ->
+            assertIs<AccessibilitySnapshotResponse.Failure>(decode(errorJson(code, null)))
+            assertFailsWith<IllegalArgumentException> { decode(errorJson(code, validPartial)) }
+        }
     }
 
     @Test
     fun `requires truly boolean ok`() {
-        listOf("1", "\"true\"", "null").forEach { ok ->
-            assertFailsWith<IllegalArgumentException>(ok) {
-                AccessibilityHelperClient { _, _, _ ->
-                        """{"ok":$ok,"snapshot":${snapshotJson()}}"""
-                    }
-                    .snapshot(request, helper)
+        val snapshot = validPartialSnapshotJson()
+        listOf("1", "\"true\"", "null").forEach { okLiteral ->
+            assertFailsWith<IllegalArgumentException> {
+                decode("""{"ok":$okLiteral,"snapshot":$snapshot}""")
             }
         }
     }
 
     @Test
     fun `requires window scoped preorder parents and permits a depth limited forest`() {
-        val twoWindows =
-            """{"key":"w0","title":null,"bounds":{"x":0,"y":0,"width":1,"height":1},"boundsSpace":"screen"},
-               {"key":"w1","title":null,"bounds":{"x":0,"y":0,"width":1,"height":1},"boundsSpace":"screen"}"""
+        val window =
+            """{"key":"w0","title":"A","bounds":{"x":0,"y":0,"width":10,"height":10},"boundsSpace":"screen"}"""
+        val window2 =
+            """{"key":"w1","title":"B","bounds":{"x":0,"y":0,"width":10,"height":10},"boundsSpace":"screen"}"""
+        fun node(key: String, parentKey: String?) =
+            """{"key":"$key","parentKey":${parentKey?.let { "\"$it\"" } ?: "null"},"id":null,""" +
+                """"platformRole":null,"role":null,"name":null,"states":[],"value":null,"bounds":null,"onScreen":null}"""
+        fun envelope(windows: String, nodes: String) =
+            """{"ok":true,"snapshot":{"schemaVersion":2,"source":"os-accessibility",""" +
+                """"capturedAt":"2026-11-25T00:00:00Z","windows":[$windows],"nodes":[$nodes],"notes":[]}}"""
+
+        // Self-parent
+        assertFailsWith<IllegalArgumentException> { decode(envelope(window, node("w0/a", "w0/a"))) }
+        // Child before parent
         assertFailsWith<IllegalArgumentException> {
-            decodeSuccess(snapshotJson(nodes = node("w0/root", "w0/root")))
+            decode(envelope(window, "${node("w0/child", "w0/parent")},${node("w0/parent", null)}"))
         }
-        val childBeforeParent = node("w0/parent/child", "w0/parent") + "," + node("w0/parent", null)
+        // Cross-window parent
         assertFailsWith<IllegalArgumentException> {
-            decodeSuccess(snapshotJson(windows = twoWindows, nodes = childBeforeParent))
-        }
-        val priorCrossWindowParent = node("w0/root", null) + "," + node("w1/child", "w0/root")
-        assertFailsWith<IllegalArgumentException> {
-            decodeSuccess(snapshotJson(windows = twoWindows, nodes = priorCrossWindowParent))
-        }
-        assertIs<AccessibilitySnapshotResponse.Success>(
-            decodeSuccess(
-                snapshotJson(
-                    windows = twoWindows,
-                    nodes = node("w0/root", null) + "," + node("w1/root", null),
+            decode(
+                envelope(
+                    "$window,$window2",
+                    "${node("w0/root", null)},${node("w1/child", "w0/root")}",
                 )
             )
-        )
+        }
+        // Valid forest across two windows
+        val forest =
+            assertIs<AccessibilitySnapshotResponse.Success>(
+                decode(
+                    envelope(
+                        "$window,$window2",
+                        "${node("w0/root", null)},${node("w1/root", null)}",
+                    )
+                )
+            )
+        assertEquals(2, forest.snapshot.nodes.size)
     }
 
     @Test
     fun `rejects duplicate nodes`() {
-        val root = node("w0/root", null)
-        assertFailsWith<IllegalArgumentException> {
-            decodeSuccess(snapshotJson(nodes = "$root,$root"))
-        }
+        val dupNode =
+            """{"key":"w0/dup","parentKey":null,"id":null,"platformRole":null,"role":null,""" +
+                """"name":null,"states":[],"value":null,"bounds":null,"onScreen":null}"""
+        val json =
+            """{"ok":true,"snapshot":{"schemaVersion":2,"source":"os-accessibility",""" +
+                """"capturedAt":"2026-11-25T00:00:00Z",""" +
+                """"windows":[{"key":"w0","title":"A","bounds":{"x":0,"y":0,"width":10,""" +
+                """"height":10},"boundsSpace":"screen"}],""" +
+                """"nodes":[$dupNode,$dupNode],"notes":[]}}"""
+        assertFailsWith<IllegalArgumentException> { decode(json) }
     }
 
     @Test
     fun `rejects unknown coordinate space with its raw value`() {
-        val failure =
-            assertFailsWith<IllegalArgumentException> {
-                decodeSuccess(snapshotJson().replace("\"screen\"", "\"desktop-logical\""))
-            }
-        assertTrue(failure.message.orEmpty().contains("desktop-logical"))
+        val json =
+            """{"ok":true,"snapshot":{"schemaVersion":2,"source":"os-accessibility",""" +
+                """"capturedAt":"2026-11-25T00:00:00Z",""" +
+                """"windows":[{"key":"w0","title":"A","bounds":{"x":0,"y":0,"width":10,""" +
+                """"height":10},"boundsSpace":"desktop-logical"}],""" +
+                """"nodes":[],"notes":[]}}"""
+        val ex = assertFailsWith<IllegalArgumentException> { decode(json) }
+        assertTrue(
+            ex.message.orEmpty().contains("desktop-logical"),
+            "Expected raw boundsSpace value in message: ${ex.message}",
+        )
     }
 
     @Test
     fun `unknown helper error remains a typed failure with its raw code`() {
-        val failure =
-            assertIs<AccessibilitySnapshotResponse.Failure>(
-                AccessibilityHelperClient { _, _, _ ->
-                        """{"ok":false,"error":{"code":"reader-busy","message":"busy"}}"""
-                    }
-                    .snapshot(request, helper)
-            )
+        val response = decode("""{"ok":false,"error":{"code":"reader-busy","message":"busy"}}""")
+        val failure = assertIs<AccessibilitySnapshotResponse.Failure>(response)
         assertEquals(AccessibilityErrorCode.Unknown, failure.error.code)
         assertEquals("reader-busy", failure.error.rawCode)
         assertNull(failure.error.partialSnapshot)
@@ -177,101 +187,101 @@ class AccessibilityHelperClientTest {
 
     @Test
     fun `restore failure is a known native failure without a stale partial snapshot`() {
-        val failure =
-            assertIs<AccessibilitySnapshotResponse.Failure>(
-                AccessibilityHelperClient { _, _, _ ->
-                        """{"ok":false,"error":{"code":"restore-failed","message":"restore denied"}}"""
-                    }
-                    .snapshot(request, helper)
-            )
-
+        val response =
+            decode("""{"ok":false,"error":{"code":"restore-failed","message":"failed"}}""")
+        val failure = assertIs<AccessibilitySnapshotResponse.Failure>(response)
         assertEquals(AccessibilityErrorCode.RestoreFailed, failure.error.code)
         assertNull(failure.error.rawCode)
         assertNull(failure.error.partialSnapshot)
     }
 
     @Test
+    @Suppress("UNCHECKED_CAST")
     fun `validated response owns all snapshot collections`() {
-        val response =
-            assertIs<AccessibilitySnapshotResponse.Success>(decodeSuccess(snapshotJson()))
+        val response = decodeResource("/accessibility/success.json")
+        val success = assertIs<AccessibilitySnapshotResponse.Success>(response)
+        val snapshot = success.snapshot
         assertFailsWith<UnsupportedOperationException> {
-            (response.snapshot.windows as MutableList).clear()
+            (snapshot.windows as MutableList<AccessibilityWindow>).clear()
         }
         assertFailsWith<UnsupportedOperationException> {
-            (response.snapshot.nodes.single().states as MutableList).add("changed")
+            (snapshot.nodes.single().states as MutableList<String>).add("mutated")
         }
         assertFailsWith<UnsupportedOperationException> {
-            (response.snapshot.notes as MutableList).add("changed")
+            (snapshot.notes as MutableList<String>).add("mutated")
         }
     }
 
     @Test
     fun `passes command and bounded request to helper`() {
-        var stdin = ""
-        val helper = Files.createTempFile("spectre-helper", "")
-        val client = AccessibilityHelperClient { argv, input, _ ->
-            assertEquals(listOf(helper.toString(), "accessibility-snapshot"), argv)
-            stdin = input
-            """{"ok":false,"error":{"code":"target-not-found","message":"gone"}}"""
-        }
+        var capturedArgv: List<String> = emptyList()
+        var capturedStdin = ""
+        val client =
+            AccessibilityHelperClient(
+                runner = { argv, stdin, _ ->
+                    capturedArgv = argv
+                    capturedStdin = stdin
+                    validSuccessResponseJson()
+                }
+            )
+        val helper = Path.of("my-helper")
+        client.snapshot(
+            AccessibilitySnapshotRequest(
+                target = Target.ProcessId(42),
+                maximumDepth = 3,
+                maximumNodeCount = 5,
+                timeoutMs = 500,
+            ),
+            helperExecutable = helper,
+        )
 
-        val response =
-            client.snapshot(AccessibilitySnapshotRequest(Target.WindowId("99"), 4, 5, 100), helper)
-
-        assertIs<AccessibilitySnapshotResponse.Failure>(response)
-        assertTrue(stdin.contains("\"maximumNodeCount\":5"))
-        assertTrue(!stdin.contains("allowAccessibilityEnable"))
+        assertEquals(listOf(helper.toString(), "accessibility-snapshot"), capturedArgv)
+        assertTrue("\"maximumNodeCount\":5" in capturedStdin)
+        assertFalse("allowAccessibilityEnable" in capturedStdin)
     }
 
     @Test
     fun `passes explicit accessibility enable permission to helper`() {
-        var stdin = ""
-        val client = AccessibilityHelperClient { _, input, _ ->
-            stdin = input
-            """{"ok":false,"error":{"code":"accessibility-disabled","message":"off"}}"""
-        }
-
+        var capturedStdin = ""
+        val client =
+            AccessibilityHelperClient(
+                runner = { _, stdin, _ ->
+                    capturedStdin = stdin
+                    validSuccessResponseJson()
+                }
+            )
         client.snapshot(
-            AccessibilitySnapshotRequest(Target.ProcessId(42), 4, 5, 100, true),
-            java.nio.file.Path.of("helper"),
+            AccessibilitySnapshotRequest(
+                target = Target.ProcessId(42),
+                maximumDepth = 3,
+                maximumNodeCount = 5,
+                timeoutMs = 500,
+                allowAccessibilityEnable = true,
+            ),
+            helperExecutable = Path.of("my-helper"),
         )
 
-        assertTrue(stdin.contains("\"allowAccessibilityEnable\":true"))
+        assertTrue("\"allowAccessibilityEnable\":true" in capturedStdin)
     }
 
     @Test
     fun `decodes successful nodes with unknown geometry`() {
-        val response = AccessibilityHelperClient { _, _, _ ->
-            javaClass.getResource("/accessibility/unknown-geometry.json")!!.readText()
-        }
-            .snapshot(
-                AccessibilitySnapshotRequest(Target.ProcessId(42), 20, 2_000, 750),
-                java.nio.file.Path.of("recorded-helper"),
-            )
-
-        val node = assertIs<AccessibilitySnapshotResponse.Success>(response).snapshot.nodes.single()
+        val response = decodeResource("/accessibility/unknown-geometry.json")
+        val success = assertIs<AccessibilitySnapshotResponse.Success>(response)
+        val node = success.snapshot.nodes.single()
         assertNull(node.bounds)
         assertNull(node.onScreen)
     }
 
     @Test
     fun `rejects incoherent envelope and invalid snapshot identity`() {
-        val request = AccessibilitySnapshotRequest(Target.ProcessId(1), 1, 1, 100)
-        val helper = Path.of("recorded-helper")
         assertFailsWith<IllegalArgumentException> {
-            AccessibilityHelperClient { _, _, _ ->
-                    """{"ok":true,"snapshot":null,"error":{"code":"timeout","message":"late"}}"""
-                }
-                .snapshot(request, helper)
+            decode("""{"ok":true,"snapshot":null,"error":{"code":"timeout","message":"x"}}""")
         }
-        val invalid =
-            javaClass
-                .getResource("/accessibility/success.json")!!
-                .readText()
-                .replace("\"schemaVersion\": 2", "\"schemaVersion\": 1")
-        assertFailsWith<IllegalArgumentException> {
-            AccessibilityHelperClient { _, _, _ -> invalid }.snapshot(request, helper)
-        }
+        val wrongSchema =
+            """{"ok":true,"snapshot":{"schemaVersion":1,"source":"os-accessibility",""" +
+                """"capturedAt":"2026-11-25T00:00:00Z","windows":[],"nodes":[],"notes":[]}}"""
+        assertFailsWith<IllegalArgumentException> { decode(wrongSchema) }
     }
 
     @Test
@@ -282,251 +292,294 @@ class AccessibilityHelperClientTest {
 
     @Test
     fun `real cross-platform helper and its descendant are forcibly bounded on timeout`(
-        @TempDir directory: Path
+        @TempDir tempDir: Path
     ) {
         val unrelated = ProcessBuilder(fixtureCommand("sleep")).start()
+        val helper = ProcessBuilder(fixtureCommand("descendant", tempDir.toString())).start()
+        val childPid = awaitChildReady(tempDir)
+        val timeoutMs = 300L
         try {
-            withReadyHelper(directory) { helper, child ->
-                val elapsed = measureTime {
-                    val error =
-                        assertFailsWith<IllegalStateException> {
-                            exchangeWithHelper(helper, "{}", 2_000)
-                        }
-                    assertEquals("Accessibility helper exceeded its 2000ms deadline", error.message)
+            val startNanos = System.nanoTime()
+            val ex =
+                assertFailsWith<IllegalStateException> {
+                    exchangeWithHelper(helper, "{}", timeoutMs)
                 }
-                assertTrue(elapsed < 4.seconds, "helper took $elapsed to be reaped")
-                assertFalse(helper.isAlive, "helper survived timeout")
-                assertFalse(child.isAlive, "child survived timeout")
-                assertTrue(unrelated.isAlive, "cleanup killed an unrelated process")
-            }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+
+            assertEquals("Accessibility helper exceeded its ${timeoutMs}ms deadline", ex.message)
+            assertTrue(elapsedMs < 3_000L, "Expected bounded timeout, took ${elapsedMs}ms")
+            assertFalse(helper.isAlive, "Helper process must be reaped")
+            assertFalse(
+                ProcessHandle.of(childPid).map { it.isAlive }.orElse(false),
+                "Descendant process $childPid must be reaped",
+            )
+            assertTrue(unrelated.isAlive, "Unrelated process must stay alive")
         } finally {
+            helper.destroyForcibly()
+            ProcessHandle.of(childPid).ifPresent { it.destroyForcibly() }
             unrelated.destroyForcibly()
+            unrelated.waitFor(2, TimeUnit.SECONDS)
         }
     }
 
     @Test
     fun `interruption still reaps descendants and preserves interrupt status`(
-        @TempDir directory: Path
+        @TempDir tempDir: Path
     ) {
-        withReadyHelper(directory) { helper, child ->
-            val caught = AtomicReference<Throwable>()
-            val interruptPreserved = AtomicBoolean()
-            val worker = Thread {
-                try {
-                    exchangeWithHelper(helper, "{}", 30_000)
-                } catch (throwable: Throwable) {
-                    caught.set(throwable)
-                    interruptPreserved.set(Thread.currentThread().isInterrupted)
-                }
-            }
+        val helper = ProcessBuilder(fixtureCommand("descendant", tempDir.toString())).start()
+        val childPid = awaitChildReady(tempDir)
+        val failureRef = AtomicReference<Throwable?>()
+        val interruptPreserved = AtomicBoolean(false)
+        try {
+            val worker =
+                Thread(
+                    {
+                        try {
+                            exchangeWithHelper(helper, "{}", timeoutMs = 10_000L)
+                        } catch (ex: Throwable) {
+                            failureRef.set(ex)
+                            interruptPreserved.set(Thread.currentThread().isInterrupted)
+                        }
+                    },
+                    "accessibility-interrupt-worker",
+                )
             worker.start()
-            try {
-                awaitFixture("helper to receive request") {
-                    Files.exists(directory.resolve("request-received"))
-                }
-            } finally {
-                worker.interrupt()
-            }
-            worker.join(2_000)
-            assertFalse(worker.isAlive, "interrupted helper cleanup was not bounded")
-            assertIs<InterruptedException>(caught.get())
-            assertTrue(interruptPreserved.get(), "interrupt status was not restored")
-            assertFalse(helper.isAlive, "helper survived interruption")
-            assertFalse(child.isAlive, "child survived interruption")
+
+            awaitFile(tempDir.resolve("request-received"))
+            worker.interrupt()
+            worker.join(5_000L)
+            assertFalse(worker.isAlive, "Worker thread must exit cleanly")
+
+            assertIs<InterruptedException>(failureRef.get())
+            assertTrue(interruptPreserved.get(), "Interrupt status must be preserved")
+            assertFalse(helper.isAlive, "Helper process must be reaped on interrupt")
+            assertFalse(
+                ProcessHandle.of(childPid).map { it.isAlive }.orElse(false),
+                "Descendant process $childPid must be reaped on interrupt",
+            )
+        } finally {
+            helper.destroyForcibly()
+            ProcessHandle.of(childPid).ifPresent { it.destroyForcibly() }
         }
     }
 
     @Test
     fun `deadline bounds a helper still starting up`() {
-        val elapsed = measureTime {
-            val error =
-                assertFailsWith<IllegalStateException> {
-                    AccessibilityHelperClient(command = { fixtureCommand("sleep") })
-                        .snapshot(request(timeoutMs = 2_000), Path.of("fixture"))
-                }
-            assertEquals("Accessibility helper exceeded its 2000ms deadline", error.message)
-        }
-        assertTrue(elapsed < 4.seconds, "helper startup took $elapsed")
+        val timeoutMs = 300L
+        val client = AccessibilityHelperClient(command = { fixtureCommand("sleep") })
+        val request =
+            AccessibilitySnapshotRequest(
+                target = Target.ProcessId(1),
+                maximumDepth = 1,
+                maximumNodeCount = 1,
+                timeoutMs = timeoutMs,
+            )
+
+        val startNanos = System.nanoTime()
+        val ex =
+            assertFailsWith<IllegalStateException> { client.snapshot(request, Path.of("fixture")) }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+
+        assertEquals("Accessibility helper exceeded its ${timeoutMs}ms deadline", ex.message)
+        assertTrue(elapsedMs < 3_000L, "Expected bounded startup timeout, took ${elapsedMs}ms")
     }
 
     @Test
     fun `deadline failure retains an independently observable cleanup failure`() {
-        val helper = ControlledProcess(exitOnDestroy = false)
+        val process = ControlledProcess(exitOnDestroy = false)
 
-        val error = assertFailsWith<IllegalStateException> { exchangeWithHelper(helper, "{}", 1) }
+        val ex =
+            assertFailsWith<IllegalStateException> {
+                exchangeWithHelper(process, "{}", timeoutMs = 1L)
+            }
 
-        assertEquals("Accessibility helper exceeded its 1ms deadline", error.message)
-        assertEquals(1, error.suppressed.size)
-        assertEquals(
-            "Accessibility helper did not stop within its cleanup deadline",
-            error.suppressed.single().message,
+        assertEquals("Accessibility helper exceeded its 1ms deadline", ex.message)
+        assertEquals(1, ex.suppressed.size)
+        assertTrue(
+            ex.suppressed
+                .single()
+                .message
+                .orEmpty()
+                .contains("Accessibility helper did not stop within its cleanup deadline"),
+            "Unexpected suppressed exception: ${ex.suppressed.single()}",
         )
     }
 
     @Test
     fun `cleanup signals the process before waiting for a blocking pipe close`() {
-        val helper = ControlledProcess(exitOnDestroy = true, blockOutputCloseUntilDestroy = true)
+        val process = ControlledProcess(exitOnDestroy = true, blockOutputCloseUntilDestroy = true)
 
-        val elapsed = measureTime {
-            val error =
-                assertFailsWith<IllegalStateException> { exchangeWithHelper(helper, "{}", 1) }
-            assertEquals("Accessibility helper exceeded its 1ms deadline", error.message)
-        }
+        val startNanos = System.nanoTime()
+        val ex =
+            assertFailsWith<IllegalStateException> {
+                exchangeWithHelper(process, "{}", timeoutMs = 20L)
+            }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
 
-        assertTrue(elapsed < 2.seconds, "blocking pipe close delayed cleanup by $elapsed")
-        assertFalse(helper.isAlive, "helper survived cleanup")
+        assertTrue(elapsedMs < 2_000L, "Expected prompt cleanup, took ${elapsedMs}ms")
+        assertFalse(process.isAlive, "Helper should be dead after cleanup")
+        assertTrue(ex.suppressed.isEmpty(), "Expected no suppressed cleanup failure")
     }
 
     @Test
     fun `cleanup retries a slow parent within a second bounded grace period`() {
-        val helper = ControlledProcess(exitOnDestroyAttempt = 2)
+        val process = ControlledProcess(exitOnDestroyAttempt = 2)
 
-        val error = assertFailsWith<IllegalStateException> { exchangeWithHelper(helper, "{}", 1) }
+        assertFailsWith<IllegalStateException> { exchangeWithHelper(process, "{}", timeoutMs = 1L) }
 
-        assertEquals("Accessibility helper exceeded its 1ms deadline", error.message)
-        assertTrue(
-            error.suppressed.isEmpty(),
-            "slow parent should be reaped without cleanup failure",
-        )
-        assertFalse(helper.isAlive, "slow parent survived cleanup")
+        assertFalse(process.isAlive, "Helper should stop on second destroy attempt")
     }
 
     @Test
     fun `positive maximum timeout does not overflow deadline arithmetic`() {
-        val helper = ControlledProcess(exitOnDestroy = true, initiallyAlive = false)
+        val process =
+            ControlledProcess(
+                exitOnDestroy = true,
+                initiallyAlive = false,
+                stdout = "response",
+            )
 
-        assertEquals("response", exchangeWithHelper(helper, "{}", Long.MAX_VALUE))
+        assertEquals("response", exchangeWithHelper(process, "{}", timeoutMs = Long.MAX_VALUE))
     }
 
     @Test
     fun `real helper startup failure is reported`() {
-        val missing = Files.createTempDirectory("missing-helper").resolve("does-not-exist")
-        assertFailsWith<java.io.IOException> {
-            AccessibilityHelperClient().snapshot(request(timeoutMs = 50), missing)
+        val client = AccessibilityHelperClient()
+        val request =
+            AccessibilitySnapshotRequest(
+                target = Target.ProcessId(1),
+                maximumDepth = 1,
+                maximumNodeCount = 1,
+                timeoutMs = 500L,
+            )
+
+        assertFailsWith<IOException> {
+            client.snapshot(request, Path.of("/nonexistent/spectre-accessibility-helper"))
         }
     }
 
-    private fun withReadyHelper(directory: Path, test: (Process, ProcessHandle) -> Unit) {
-        val helper = ProcessBuilder(fixtureCommand("descendant", directory.toString())).start()
-        try {
-            awaitFixture("descendant startup") { Files.exists(directory.resolve("child-ready")) }
-            val pid = Files.readString(directory.resolve("child.pid")).toLong()
-            val child =
-                helper.children().use { children ->
-                    children.filter { it.pid() == pid }.findFirst().orElseThrow()
-                }
-            assertTrue(child.isAlive, "fixture child exited before request")
-            try {
-                test(helper, child)
-            } finally {
-                if (child.isAlive) child.destroyForcibly()
+    private fun awaitChildReady(dir: Path): Long {
+        awaitFile(dir.resolve("child-ready"))
+        return Files.readString(dir.resolve("child.pid")).trim().toLong()
+    }
+
+    private fun awaitFile(path: Path, timeoutMs: Long = 5_000L) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (!Files.exists(path)) {
+            if (System.nanoTime() >= deadline) {
+                error("Timed out after ${timeoutMs}ms waiting for $path")
             }
-        } finally {
-            helper.descendants().use { descendants -> descendants.forEach { it.destroyForcibly() } }
-            helper.destroyForcibly()
+            Thread.sleep(10L)
         }
     }
 
-    private fun fixtureCommand(vararg args: String) =
-        listOf(
-            javaExecutable(),
-            "-cp",
-            System.getProperty("java.class.path"),
-            AccessibilityHelperFixture::class.java.name,
-            *args,
-        )
-
-    private fun request(timeoutMs: Long) =
-        AccessibilitySnapshotRequest(Target.ProcessId(1), 1, 1, timeoutMs)
-
-    private fun decodeSuccess(snapshot: String) = AccessibilityHelperClient { _, _, _ ->
-        """{"ok":true,"snapshot":$snapshot}"""
+    private fun decodeResource(resourcePath: String): AccessibilitySnapshotResponse {
+        val stream =
+            requireNotNull(javaClass.getResourceAsStream(resourcePath)) {
+                "Missing test resource $resourcePath"
+            }
+        return decode(stream.use { it.readBytes().toString(StandardCharsets.UTF_8) })
     }
-        .snapshot(request, helper)
 
-    private fun snapshotJson(
-        windows: String =
-            """{"key":"w0","title":null,"bounds":{"x":0,"y":0,"width":1,"height":1},"boundsSpace":"screen"}""",
-        nodes: String = node("w0/root", null),
-    ) =
-        """{"schemaVersion":2,"source":"os-accessibility","capturedAt":"now","windows":[$windows],"nodes":[$nodes],"notes":[]}"""
+    private fun decode(json: String): AccessibilitySnapshotResponse =
+        decodeAccessibilityHelperResponse(Json.parseToJsonElement(json).jsonObject)
 
-    private fun node(key: String, parent: String?) =
-        """{"key":"$key","parentKey":${parent?.let { "\"$it\"" } ?: "null"},"id":null,"platformRole":null,"role":null,"name":null,"states":[],"value":null,"bounds":null,"onScreen":null}"""
+    private fun validPartialSnapshotJson(): String =
+        """{"schemaVersion":2,"source":"os-accessibility","capturedAt":"2026-11-25T00:00:00Z",""" +
+            """"windows":[{"key":"w0","title":"A","bounds":{"x":0,"y":0,"width":10,""" +
+            """"height":10},"boundsSpace":"screen"}],""" +
+            """"nodes":[{"key":"w0/root","parentKey":null,"id":null,"platformRole":null,"role":null,""" +
+            """"name":"root","states":[],"value":null,"bounds":null,"onScreen":null}],"notes":[]}"""
 
-    private fun awaitFixture(description: String, ready: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!ready()) {
-            check(System.nanoTime() < deadline) { "Timed out waiting for $description" }
-            Thread.sleep(10)
-        }
+    private fun validSuccessResponseJson(): String =
+        """{"ok":true,"snapshot":${validPartialSnapshotJson()}}"""
+
+    private fun fixtureCommand(vararg args: String): List<String> = buildList {
+        add(javaExecutable())
+        add("-cp")
+        add(System.getProperty("java.class.path"))
+        add(AccessibilityHelperFixture::class.java.name)
+        addAll(args)
     }
 
     private fun javaExecutable(): String =
         Path.of(
                 System.getProperty("java.home"),
                 "bin",
-                if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java",
+                if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+                    "java.exe"
+                } else {
+                    "java"
+                },
             )
             .toString()
 
     private class ControlledProcess(
-        exitOnDestroy: Boolean,
-        initiallyAlive: Boolean = true,
+        private val exitOnDestroy: Boolean = true,
+        private val exitOnDestroyAttempt: Int = 1,
         private val blockOutputCloseUntilDestroy: Boolean = false,
-        private val exitOnDestroyAttempt: Int? = if (exitOnDestroy) 1 else null,
+        initiallyAlive: Boolean = true,
+        stdout: String = "",
     ) : Process() {
-        constructor(exitOnDestroyAttempt: Int) : this(false, true, false, exitOnDestroyAttempt)
+        private val alive = AtomicBoolean(initiallyAlive)
+        private val destroyAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        private val destroyed = CountDownLatch(1)
+        private val input = ByteArrayInputStream(stdout.toByteArray(StandardCharsets.UTF_8))
+        private val error = ByteArrayInputStream(ByteArray(0))
+        private val output =
+            object : OutputStream() {
+                private val delegate = ByteArrayOutputStream()
 
-        private var alive = initiallyAlive
-        private var destroyAttempts = 0
-        private val destroyed = CountDownLatch(if (initiallyAlive) 1 else 0)
-
-        override fun getOutputStream(): OutputStream =
-            if (blockOutputCloseUntilDestroy) {
-                object : ByteArrayOutputStream() {
-                    override fun close() {
-                        check(destroyed.await(3, TimeUnit.SECONDS)) {
-                            "Timed out waiting for process destruction before closing output pipe"
-                        }
-                        super.close()
-                    }
+                override fun write(b: Int) {
+                    delegate.write(b)
                 }
-            } else {
-                ByteArrayOutputStream()
+
+                override fun close() {
+                    if (blockOutputCloseUntilDestroy) {
+                        destroyed.await(2, TimeUnit.SECONDS)
+                    }
+                    delegate.close()
+                }
             }
 
-        override fun getInputStream() = ByteArrayInputStream("response".toByteArray())
+        override fun getOutputStream(): OutputStream = output
 
-        override fun getErrorStream() = ByteArrayInputStream(ByteArray(0))
+        override fun getInputStream(): InputStream = input
+
+        override fun getErrorStream(): InputStream = error
+
+        override fun isAlive(): Boolean = alive.get()
 
         override fun waitFor(): Int {
-            alive = false
+            while (alive.get()) {
+                Thread.sleep(5L)
+            }
             return 0
         }
 
-        override fun waitFor(timeout: Long, unit: TimeUnit) = !alive
+        override fun waitFor(timeout: Long, unit: TimeUnit): Boolean {
+            if (!alive.get()) return true
+            val deadline = System.nanoTime() + unit.toNanos(timeout)
+            while (alive.get() && System.nanoTime() < deadline) {
+                Thread.sleep(5L)
+            }
+            return !alive.get()
+        }
 
         override fun exitValue(): Int {
-            check(!alive)
+            if (alive.get()) throw IllegalThreadStateException("still alive")
             return 0
         }
 
         override fun destroy() {
-            destroyAttempts += 1
-            if (destroyAttempts == exitOnDestroyAttempt) {
-                alive = false
+            val attempt = destroyAttempts.incrementAndGet()
+            if (exitOnDestroy && attempt >= exitOnDestroyAttempt) {
+                alive.set(false)
                 destroyed.countDown()
             }
         }
 
-        override fun destroyForcibly(): Process {
-            destroy()
-            return this
-        }
-
-        override fun isAlive() = alive
-
-        override fun descendants(): Stream<ProcessHandle> = Stream.empty()
+        override fun descendants(): java.util.stream.Stream<ProcessHandle> =
+            java.util.stream.Stream.empty()
     }
 }

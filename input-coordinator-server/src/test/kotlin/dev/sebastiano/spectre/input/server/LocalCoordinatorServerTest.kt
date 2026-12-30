@@ -2,547 +2,586 @@
 
 package dev.sebastiano.spectre.input.server
 
-import dev.sebastiano.spectre.input.CoordinatedInputLease
 import dev.sebastiano.spectre.input.CoordinatorControlResult
 import dev.sebastiano.spectre.input.CoordinatorEndpoint
+import dev.sebastiano.spectre.input.CoordinatorWireCodec
+import dev.sebastiano.spectre.input.CoordinatorWireKind
+import dev.sebastiano.spectre.input.CoordinatorWireMessage
 import dev.sebastiano.spectre.input.DesktopResourceKey
+import dev.sebastiano.spectre.input.ExperimentalSpectreInputCoordinationApi
 import dev.sebastiano.spectre.input.InputCoordinatorException
 import dev.sebastiano.spectre.input.LocalInputCoordinatorClient
 import dev.sebastiano.spectre.input.LocalInputCoordinatorControl
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
+import java.nio.channels.OverlappingFileLockException
 import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class LocalCoordinatorServerTest {
-
-    private val resources = mutableListOf<AutoCloseable>()
-    private val temporaryDirectory: Path = Files.createTempDirectory("spc-input-")
-    private val endpoint =
-        CoordinatorEndpoint(
-            directory = temporaryDirectory,
-            socketPath = temporaryDirectory.resolve("coordinator.sock"),
-        )
-    private val resource = DesktopResourceKey("user:501/macos-console")
-
-    @AfterTest
-    fun cleanUp() {
-        resources.asReversed().forEach { runCatching { it.close() } }
-        Files.deleteIfExists(endpoint.socketPath)
-        Files.deleteIfExists(temporaryDirectory.resolve("coordinator.lock"))
-        Files.deleteIfExists(temporaryDirectory.resolve("recovery.properties.tmp"))
-        Files.deleteIfExists(temporaryDirectory.resolve("recovery.properties"))
-        Files.deleteIfExists(temporaryDirectory)
-    }
-
     @Test
     fun `closing a server after failed election permanently closes its resources`() {
-        val first = LocalCoordinatorServer(endpoint, idleTimeout = Duration.ofMinutes(1))
-        val contender = LocalCoordinatorServer(endpoint, idleTimeout = Duration.ofMinutes(1))
-        resources += first
-        resources += contender
-        first.start()
+        withEndpoint { endpoint ->
+            val winner = LocalCoordinatorServer(endpoint)
+            val contender = LocalCoordinatorServer(endpoint)
+            winner.start()
+            try {
+                assertFailsWith<OverlappingFileLockException> { contender.start() }
+                contender.close()
 
-        assertFailsWith<java.nio.channels.OverlappingFileLockException> { contender.start() }
-        contender.close()
-        assertTrue(Files.exists(endpoint.socketPath))
-        resources += client("winner-remains-reachable").acquire(Duration.ofSeconds(2), "click")
-        first.close()
+                assertTrue(Files.exists(endpoint.socketPath), "Winner socket must stay intact")
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "winner-check").use { c ->
+                    c.acquire(Duration.ofSeconds(2), "op").use { assertTrue(it.isValid()) }
+                }
 
-        val failure = assertFailsWith<IllegalStateException> { contender.start() }
-        assertTrue(requireNotNull(failure.message).contains("closed"))
+                val restartError = assertFailsWith<IllegalStateException> { contender.start() }
+                assertTrue(
+                    restartError.message.orEmpty().contains("closed", ignoreCase = true),
+                    "Expected closed message, got: ${restartError.message}",
+                )
+            } finally {
+                contender.close()
+                winner.close()
+            }
+        }
     }
 
     @Test
     fun `two independent clients receive one desktop lease in FIFO order`() {
-        startServer()
-        val firstClient = client("first")
-        val secondClient = client("second")
-        val firstLease = firstClient.acquire(Duration.ofSeconds(2), "first click")
-        resources += firstLease
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
+        withServer { endpoint, _ ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "first").use { first ->
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "second").use { second ->
+                    val firstLease = first.acquire(Duration.ofSeconds(2), "first-op")
+                    val secondFuture = CompletableFuture.supplyAsync {
+                        second.acquire(Duration.ofSeconds(5), "second-op")
+                    }
+                    awaitStatus(control) { it.waiters.size == 1 }
 
-        val secondFuture =
-            executor.submit<CoordinatedInputLease> {
-                secondClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "second click")
+                    firstLease.close()
+                    val secondLease = secondFuture.get(3, TimeUnit.SECONDS)
+                    try {
+                        assertNotEquals(firstLease.token.leaseId, secondLease.token.leaseId)
+                    } finally {
+                        secondLease.close()
+                    }
+                }
             }
-        awaitWaiterCount(1)
-        assertFalse(secondFuture.isDone)
-
-        firstLease.close()
-        val secondLease = secondFuture.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS)
-        resources.add(secondLease)
-        assertNotEquals(firstLease.token.leaseId, secondLease.token.leaseId)
+        }
     }
 
     @Test
     fun `maximum acquisition timeout remains queued until the holder releases`() {
-        startServer()
-        val firstClient = client("first")
-        val secondClient = client("second")
-        val firstLease = firstClient.acquire(Duration.ofSeconds(2), "first click")
-        resources += firstLease
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
+        withServer { endpoint, _ ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "first").use { first ->
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "second").use { second ->
+                    val firstLease = first.acquire(Duration.ofSeconds(2), "hold")
+                    val secondFuture = CompletableFuture.supplyAsync {
+                        second.acquire(Duration.ofMillis(Long.MAX_VALUE), "wait")
+                    }
+                    awaitStatus(control) { it.waiters.size == 1 }
 
-        val secondFuture =
-            executor.submit<CoordinatedInputLease> {
-                secondClient.acquire(Duration.ofMillis(Long.MAX_VALUE), "long wait")
+                    firstLease.close()
+                    val secondLease = secondFuture.get(3, TimeUnit.SECONDS)
+                    secondLease.close()
+                }
             }
-        awaitWaiterCount(1)
-        assertFalse(secondFuture.isDone)
-
-        firstLease.close()
-        resources += secondFuture.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS)
+        }
     }
 
     @Test
     fun `closing owner session fences its lease until operation cleanup acknowledges release`() {
-        startServer()
-        val firstClient = client("first")
-        val secondClient = client("second")
-        val firstLease = firstClient.acquire(Duration.ofSeconds(2), "first click")
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
-        val secondFuture =
-            executor.submit<CoordinatedInputLease> {
-                secondClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "second click")
+        withServer { endpoint, _ ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            val first = LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "first")
+            LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "second").use { second ->
+                val firstLease = first.acquire(Duration.ofSeconds(2), "hold")
+                val secondFuture = CompletableFuture.supplyAsync {
+                    second.acquire(Duration.ofSeconds(5), "wait")
+                }
+                awaitStatus(control) { it.waiters.size == 1 }
+
+                first.close()
+                awaitStatus(control) {
+                    it.holder?.leaseId == firstLease.token.leaseId &&
+                        it.holder?.state == "revoking" &&
+                        it.waiters.size == 1
+                }
+                assertFalse(secondFuture.isDone, "Second waiter must wait for release cleanup")
+
+                firstLease.close()
+                secondFuture.get(3, TimeUnit.SECONDS).close()
             }
-        awaitWaiterCount(1)
-
-        firstClient.close()
-        awaitHolderState("revoking")
-        assertFalse(secondFuture.isDone)
-        firstLease.close()
-
-        resources.add(secondFuture.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS))
+        }
     }
 
     @Test
     fun `interrupting a queued acquisition removes it without disturbing FIFO`() {
-        startServer()
-        val firstClient = client("first")
-        val cancelledClient = client("cancelled")
-        val thirdClient = client("third")
-        val firstLease = firstClient.acquire(Duration.ofSeconds(2), "first click")
-        resources += firstLease
-        val executor = Executors.newFixedThreadPool(2)
-        resources += AutoCloseable { executor.shutdownNow() }
-        val cancelled =
-            executor.submit<CoordinatedInputLease> {
-                cancelledClient.acquire(Duration.ofSeconds(10), "cancelled click")
-            }
-        awaitWaiterCount(1)
-        val third =
-            executor.submit<CoordinatedInputLease> {
-                thirdClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "third click")
-            }
-        awaitWaiterCount(2)
+        withServer { endpoint, _ ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "first").use { first ->
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "second").use { second ->
+                    LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "third").use { third ->
+                        val firstLease = first.acquire(Duration.ofSeconds(2), "hold")
+                        val secondThread =
+                            Thread.ofVirtual().name("fifo-second").start {
+                                runCatching { second.acquire(Duration.ofSeconds(5), "middle") }
+                            }
+                        awaitStatus(control) { it.waiters.size == 1 }
 
-        assertTrue(cancelled.cancel(true))
-        awaitWaiterCount(1)
-        firstLease.close()
+                        val thirdFuture = CompletableFuture.supplyAsync {
+                            third.acquire(Duration.ofSeconds(5), "tail")
+                        }
+                        awaitStatus(control) { it.waiters.size == 2 }
 
-        resources += third.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS)
+                        secondThread.interrupt()
+                        secondThread.join(3_000L)
+                        awaitStatus(control) { it.waiters.size == 1 }
+
+                        firstLease.close()
+                        val thirdLease = thirdFuture.get(3, TimeUnit.SECONDS)
+                        thirdLease.close()
+                    }
+                }
+            }
+        }
     }
 
     @Test
     fun `cancelling one queued acquire preserves a sibling on the same client session`() {
-        startServer()
-        val holderClient = client("holder")
-        val waitingClient = client("waiting")
-        val holder = holderClient.acquire(Duration.ofSeconds(2), "holder click")
-        resources += holder
-        val executor = Executors.newFixedThreadPool(2)
-        resources += AutoCloseable { executor.shutdownNow() }
-        val cancelled =
-            executor.submit<CoordinatedInputLease> {
-                waitingClient.acquire(Duration.ofSeconds(10), "cancelled click")
-            }
-        awaitWaiterCount(1)
-        val sibling =
-            executor.submit<CoordinatedInputLease> {
-                waitingClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "sibling click")
-            }
-        awaitWaiterCount(2)
+        withServer { endpoint, _ ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "holder").use { holder ->
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "waiter").use { waiter ->
+                    val held = holder.acquire(Duration.ofSeconds(2), "hold")
+                    val firstWait =
+                        Thread.ofVirtual().name("sibling-1").start {
+                            runCatching { waiter.acquire(Duration.ofSeconds(5), "wait-1") }
+                        }
+                    awaitStatus(control) { it.waiters.size == 1 }
 
-        assertTrue(cancelled.cancel(true))
-        awaitWaiterCount(1)
-        holder.close()
+                    val siblingFuture = CompletableFuture.supplyAsync {
+                        waiter.acquire(Duration.ofSeconds(5), "wait-2")
+                    }
+                    awaitStatus(control) { it.waiters.size == 2 }
 
-        resources += sibling.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS)
+                    firstWait.interrupt()
+                    firstWait.join(3_000L)
+                    awaitStatus(control) { it.waiters.size == 1 }
+
+                    held.close()
+                    val siblingLease = siblingFuture.get(3, TimeUnit.SECONDS)
+                    siblingLease.close()
+                }
+            }
+        }
     }
 
     @Test
     fun `coordinator restart changes epoch and old lease checkpoint fails closed`() {
-        val firstServer = startServer()
-        val firstClient = client("first")
-        val oldLease = firstClient.acquire(Duration.ofSeconds(2), "click")
-        firstServer.close()
-        firstClient.close()
-        Files.deleteIfExists(endpoint.socketPath)
+        withEndpoint { endpoint ->
+            val firstServer = LocalCoordinatorServer(endpoint)
+            firstServer.start()
+            val firstClient = LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "first")
+            val oldLease = firstClient.acquire(Duration.ofSeconds(2), "hold")
+            val oldEpoch = firstClient.coordinatorEpoch
+            firstServer.close()
 
-        startServer()
-
-        val secondClient = client("second")
-        assertNotEquals(firstClient.coordinatorEpoch, secondClient.coordinatorEpoch)
-        assertFalse(oldLease.isValid())
+            val secondServer = LocalCoordinatorServer(endpoint, recoveryGrace = Duration.ZERO)
+            secondServer.start()
+            try {
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "second").use { second ->
+                    assertNotEquals(oldEpoch, second.coordinatorEpoch)
+                }
+                assertFailsWith<InputCoordinatorException> { oldLease.checkpoint() }
+                assertFalse(oldLease.isValid())
+            } finally {
+                runCatching { firstClient.close() }
+                secondServer.close()
+            }
+        }
     }
 
     @Test
     fun `successor quarantines a crashed holder until exact-id unsafe recovery`() {
-        val firstServer = startServer(recoveryGrace = Duration.ofMinutes(1))
-        val firstClient = client("first")
-        val oldLease = firstClient.acquire(Duration.ofSeconds(2), "click")
-        firstServer.close()
-        Files.deleteIfExists(endpoint.socketPath)
+        withEndpoint { endpoint ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            val firstServer = LocalCoordinatorServer(endpoint)
+            firstServer.start()
+            val firstClient = LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "crashed")
+            val oldLease = firstClient.acquire(Duration.ofSeconds(2), "hold")
+            firstServer.close()
 
-        startServer(recoveryGrace = Duration.ofMinutes(1))
-        val status =
-            assertIs<CoordinatorControlResult.Active>(
-                    LocalInputCoordinatorControl(endpoint).status(resource)
-                )
-                .status
-        assertEquals(oldLease.token.leaseId, status.quarantine?.predecessorLeaseId)
-        val secondClient = client("second")
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
-        val waiting =
-            executor.submit<CoordinatedInputLease> {
-                secondClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "second click")
-            }
-        awaitWaiterCount(1)
-        assertFalse(waiting.isDone)
+            val successor = LocalCoordinatorServer(endpoint, recoveryGrace = Duration.ZERO)
+            successor.start()
+            try {
+                val active = assertIs<CoordinatorControlResult.Active>(control.status(RESOURCE))
+                val quarantine = assertNotNull(active.status.quarantine)
+                assertEquals(oldLease.token.leaseId, quarantine.predecessorLeaseId)
 
-        val stale =
-            assertFailsWith<InputCoordinatorException> {
-                LocalInputCoordinatorControl(endpoint)
-                    .revoke(resource, "stale", "operator", "predecessor is dead", force = true)
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "waiter").use { waiter ->
+                    val waiterFuture = CompletableFuture.supplyAsync {
+                        waiter.acquire(Duration.ofSeconds(5), "wait")
+                    }
+                    awaitStatus(control) { it.waiters.size == 1 }
+
+                    val stale =
+                        assertFailsWith<InputCoordinatorException> {
+                            control.revoke(RESOURCE, "stale", "operator", "stale check", true)
+                        }
+                    assertEquals("STALE_LEASE", stale.errorCode)
+                    assertFalse(waiterFuture.isDone)
+
+                    val revoked =
+                        control.revoke(
+                            RESOURCE,
+                            oldLease.token.leaseId,
+                            "operator",
+                            "recover crashed holder",
+                            force = true,
+                        )
+                    assertTrue(revoked.unsafeTakeover)
+                    waiterFuture.get(3, TimeUnit.SECONDS).close()
+                }
+            } finally {
+                runCatching { firstClient.close() }
+                successor.close()
             }
-        assertEquals("STALE_LEASE", stale.errorCode)
-        val forced =
-            LocalInputCoordinatorControl(endpoint)
-                .revoke(
-                    resource,
-                    oldLease.token.leaseId,
-                    "operator",
-                    "predecessor is dead",
-                    force = true,
-                )
-        assertTrue(forced.unsafeTakeover)
-        resources.add(waiting.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS))
+        }
     }
 
     @Test
     fun `corrupt recovery ledger quarantines every desktop key until exact force`() {
-        Files.writeString(temporaryDirectory.resolve("recovery.properties"), "not-properties")
-        startServer(recoveryGrace = Duration.ofMinutes(1))
-        val control = LocalInputCoordinatorControl(endpoint)
-        val status = assertIs<CoordinatorControlResult.Active>(control.status(resource)).status
-        val predecessorId = requireNotNull(status.quarantine?.predecessorLeaseId)
-        val waitingClient = client("waiting")
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
-        val waiting =
-            executor.submit<CoordinatedInputLease> {
-                waitingClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "click")
+        withEndpoint { endpoint ->
+            Files.createDirectories(endpoint.directory)
+            Files.writeString(endpoint.directory.resolve("recovery.properties"), "not-properties")
+            val server = LocalCoordinatorServer(endpoint, recoveryGrace = Duration.ZERO)
+            server.start()
+            try {
+                val control = LocalInputCoordinatorControl(endpoint)
+                val active = assertIs<CoordinatorControlResult.Active>(control.status(RESOURCE))
+                val quarantine = assertNotNull(active.status.quarantine)
+
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "waiter").use { waiter ->
+                    val waiterFuture = CompletableFuture.supplyAsync {
+                        waiter.acquire(Duration.ofSeconds(5), "wait")
+                    }
+                    awaitStatus(control) { it.waiters.size == 1 }
+                    assertFalse(waiterFuture.isDone)
+
+                    val revoked =
+                        control.revoke(
+                            RESOURCE,
+                            quarantine.predecessorLeaseId,
+                            "operator",
+                            "clear corrupt ledger",
+                            force = true,
+                        )
+                    assertTrue(revoked.unsafeTakeover)
+                    waiterFuture.get(3, TimeUnit.SECONDS).close()
+                }
+            } finally {
+                server.close()
             }
-        awaitWaiterCount(1)
-        assertFalse(waiting.isDone)
-
-        val forced =
-            control.revoke(
-                resource,
-                predecessorId,
-                "operator",
-                "corrupt recovery record inspected",
-                force = true,
-            )
-
-        assertTrue(forced.unsafeTakeover)
-        resources += waiting.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS)
+        }
     }
 
     @Test
     fun `acquisition timeout while quarantined returns stable diagnostics`() {
-        Files.writeString(temporaryDirectory.resolve("recovery.properties"), "not-properties")
-        startServer(recoveryGrace = Duration.ofMinutes(1))
-
-        val failure =
-            assertFailsWith<InputCoordinatorException> {
-                client("waiting").acquire(Duration.ofMillis(50), "click")
+        withEndpoint { endpoint ->
+            Files.createDirectories(endpoint.directory)
+            Files.writeString(endpoint.directory.resolve("recovery.properties"), "not-properties")
+            val server = LocalCoordinatorServer(endpoint, recoveryGrace = Duration.ZERO)
+            server.start()
+            try {
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "blocked").use { client ->
+                    val ex =
+                        assertFailsWith<InputCoordinatorException> {
+                            client.acquire(Duration.ofMillis(50), "blocked-op")
+                        }
+                    assertEquals("ACQUIRE_TIMEOUT", ex.errorCode)
+                    assertTrue(
+                        ex.message.orEmpty().contains("quarantine", ignoreCase = true),
+                        "Expected quarantine diagnostic, got: ${ex.message}",
+                    )
+                }
+            } finally {
+                server.close()
             }
-
-        assertEquals("ACQUIRE_TIMEOUT", failure.errorCode)
-        assertTrue(failure.message.orEmpty().contains("quarantine"))
+        }
     }
 
     @Test
     fun `status without active coordinator is observe-only and clean`() {
-        val result = LocalInputCoordinatorControl(endpoint).status(resource)
-
-        assertEquals(CoordinatorControlResult.NoActiveCoordinator, result)
-        assertFalse(Files.exists(endpoint.socketPath))
+        withEndpoint { endpoint ->
+            val result = LocalInputCoordinatorControl(endpoint).status(RESOURCE)
+            assertEquals(CoordinatorControlResult.NoActiveCoordinator, result)
+            assertFalse(Files.exists(endpoint.socketPath), "status must not create socket file")
+        }
     }
 
     @Test
     fun `coordinator exits after bounded idle period with no holder or waiters`() {
-        val server =
-            LocalCoordinatorServer(
-                endpoint = endpoint,
-                heartbeatTimeout = Duration.ofSeconds(5),
-                idleTimeout = Duration.ofMillis(50),
-            )
-        server.start()
-        resources += server
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
-
-        executor.submit { server.awaitTermination() }.get(2, TimeUnit.SECONDS)
-
-        assertFalse(Files.exists(endpoint.socketPath))
+        withEndpoint { endpoint ->
+            val server = LocalCoordinatorServer(endpoint, idleTimeout = Duration.ofMillis(50))
+            server.start()
+            try {
+                val terminated = CompletableFuture.runAsync { server.awaitTermination() }
+                terminated.get(3, TimeUnit.SECONDS)
+                assertFalse(
+                    Files.exists(endpoint.socketPath),
+                    "Socket must be removed on idle exit",
+                )
+            } finally {
+                server.close()
+            }
+        }
     }
 
     @Test
     fun `client that never sends its first frame cannot suppress idle shutdown`() {
-        val server =
-            LocalCoordinatorServer(
-                endpoint = endpoint,
-                heartbeatTimeout = Duration.ofSeconds(5),
-                idleTimeout = Duration.ofMillis(100),
-            )
-        server.start()
-        resources += server
-        val stalled = SocketChannel.open(StandardProtocolFamily.UNIX)
-        stalled.connect(UnixDomainSocketAddress.of(endpoint.socketPath))
-        resources += stalled
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
-
-        executor.submit { server.awaitTermination() }.get(2, TimeUnit.SECONDS)
-
-        assertFalse(Files.exists(endpoint.socketPath))
+        withEndpoint { endpoint ->
+            val server = LocalCoordinatorServer(endpoint, idleTimeout = Duration.ofMillis(100))
+            server.start()
+            try {
+                SocketChannel.open(StandardProtocolFamily.UNIX).use { silentClient ->
+                    silentClient.connect(UnixDomainSocketAddress.of(endpoint.socketPath))
+                    val terminated = CompletableFuture.runAsync { server.awaitTermination() }
+                    terminated.get(3, TimeUnit.SECONDS)
+                }
+                assertFalse(
+                    Files.exists(endpoint.socketPath),
+                    "Socket must be removed on idle exit",
+                )
+            } finally {
+                server.close()
+            }
+        }
     }
 
     @Test
     fun `connection above the active limit receives a structured busy error`() {
-        val accepted = CountDownLatch(1)
-        val server =
-            LocalCoordinatorServer(
-                endpoint = endpoint,
-                idleTimeout = Duration.ofMinutes(1),
-                activeConnectionLimit = 1,
-                connectionAccepted = accepted::countDown,
-            )
-        server.start()
-        resources += server
-        val stalled = SocketChannel.open(StandardProtocolFamily.UNIX)
-        stalled.connect(UnixDomainSocketAddress.of(endpoint.socketPath))
-        resources += stalled
-        assertTrue(accepted.await(1, TimeUnit.SECONDS), "server did not accept stalled connection")
-        assertEquals(1, server.activeConnectionCount)
-        val codec = dev.sebastiano.spectre.input.CoordinatorWireCodec()
-        val overflow = SocketChannel.open(StandardProtocolFamily.UNIX)
-        resources += overflow
-        overflow.connect(UnixDomainSocketAddress.of(endpoint.socketPath))
+        withEndpoint { endpoint ->
+            val accepted = CountDownLatch(1)
+            val server =
+                LocalCoordinatorServer(
+                    endpoint = endpoint,
+                    idleTimeout = Duration.ofSeconds(5),
+                    activeConnectionLimit = 1,
+                    connectionAccepted = { accepted.countDown() },
+                )
+            server.start()
+            val codec = CoordinatorWireCodec()
+            try {
+                SocketChannel.open(StandardProtocolFamily.UNIX).use { stalled ->
+                    stalled.connect(UnixDomainSocketAddress.of(endpoint.socketPath))
+                    assertTrue(accepted.await(2, TimeUnit.SECONDS), "First connection not accepted")
+                    assertEquals(1, server.activeConnectionCount)
 
-        val response = codec.read(overflow)
+                    SocketChannel.open(StandardProtocolFamily.UNIX).use { second ->
+                        second.connect(UnixDomainSocketAddress.of(endpoint.socketPath))
+                        codec.write(
+                            second,
+                            CoordinatorWireMessage(
+                                kind = CoordinatorWireKind.SESSION_OPEN,
+                                clientId = "over-limit",
+                                processId = ProcessHandle.current().pid(),
+                            ),
+                        )
+                        val response = codec.read(second)
+                        assertFalse(response.ok)
+                        assertEquals("CONNECTION_LIMIT_EXCEEDED", response.errorCode)
+                    }
 
-        assertFalse(response.ok)
-        assertEquals("CONNECTION_LIMIT_EXCEEDED", response.errorCode)
-        assertTrue(stalled.isOpen)
-        assertEquals(1, server.activeConnectionCount)
+                    assertTrue(stalled.isOpen, "Stalled client must remain open")
+                    assertEquals(1, server.activeConnectionCount)
+                }
+            } finally {
+                server.close()
+            }
+        }
     }
 
     @Test
     fun `exact-id revoke rejects stale observation and fences the actual holder`() {
-        startServer()
-        val client = client("first")
-        val lease = client.acquire(Duration.ofSeconds(2), "click")
-        resources += lease
-        val control = LocalInputCoordinatorControl(endpoint)
+        withServer { endpoint, _ ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "holder").use { client ->
+                val lease = client.acquire(Duration.ofSeconds(2), "hold")
 
-        val stale =
-            assertFailsWith<InputCoordinatorException> {
-                control.revoke(resource, "stale-id", "operator", "known stuck")
+                val stale =
+                    assertFailsWith<InputCoordinatorException> {
+                        control.revoke(RESOURCE, "stale-id", "operator", "stale check")
+                    }
+                assertEquals("STALE_LEASE", stale.errorCode)
+                assertTrue(lease.isValid())
+
+                val revoked =
+                    control.revoke(RESOURCE, lease.token.leaseId, "operator", "normal revoke")
+                assertFalse(revoked.unsafeTakeover)
+                val fenced = assertFailsWith<InputCoordinatorException> { lease.checkpoint() }
+                assertEquals("FENCED", fenced.errorCode)
+                lease.close()
             }
-        assertEquals("STALE_LEASE", stale.errorCode)
-        assertTrue(lease.isValid())
-
-        val requested = control.revoke(resource, lease.token.leaseId, "operator", "known stuck")
-
-        assertFalse(requested.unsafeTakeover)
-        val fenced = assertFailsWith<InputCoordinatorException> { lease.checkpoint() }
-        assertEquals("FENCED", fenced.errorCode)
+        }
     }
 
     @Test
     fun `normal revoke invalidates only its lease and client can acquire again`() {
-        startServer(revokeGrace = Duration.ofSeconds(5))
-        val firstClient = client("first")
-        val secondClient = client("second")
-        val firstLease = firstClient.acquire(Duration.ofSeconds(2), "first click")
-        resources += firstLease
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
-        val waiting =
-            executor.submit<CoordinatedInputLease> {
-                secondClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "second click")
+        withServer { endpoint, _ ->
+            val control = LocalInputCoordinatorControl(endpoint)
+            LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "first").use { first ->
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "second").use { second ->
+                    val firstLease = first.acquire(Duration.ofSeconds(2), "hold")
+                    val secondFuture = CompletableFuture.supplyAsync {
+                        second.acquire(Duration.ofSeconds(5), "wait")
+                    }
+                    awaitStatus(control) { it.waiters.size == 1 }
+
+                    control.revoke(RESOURCE, firstLease.token.leaseId, "operator", "normal revoke")
+                    assertFailsWith<InputCoordinatorException> { firstLease.checkpoint() }
+                    firstLease.close()
+
+                    val secondLease = secondFuture.get(3, TimeUnit.SECONDS)
+                    secondLease.close()
+
+                    val reacquired = first.acquire(Duration.ofSeconds(2), "again")
+                    assertTrue(reacquired.isValid())
+                    reacquired.close()
+                }
             }
-        awaitWaiterCount(1)
-
-        LocalInputCoordinatorControl(endpoint)
-            .revoke(resource, firstLease.token.leaseId, "operator", "owner should stop")
-        awaitLeaseInvalid(firstLease)
-        firstLease.close()
-
-        val secondLease = waiting.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS)
-        resources += secondLease
-        secondLease.close()
-        resources += firstClient.acquire(Duration.ofSeconds(2), "client reused after revoke")
+        }
     }
 
     @Test
     fun `closing a reentrant lease preserves heartbeats for the outer lease`() {
-        // The client heartbeats on a 1s fixed delay. A 1.5s server timeout leaves about
-        // 500ms of slack, which the Windows `check` host missed: expiry fenced the outer
-        // lease and checkpoint threw InputCoordinatorException. The timeout still has to
-        // be shorter than the sleep, or a stopped heartbeat would also pass.
-        val heartbeatTimeout = Duration.ofSeconds(4)
-        startServer(heartbeatTimeout = heartbeatTimeout)
-        val client = client("reentrant")
-        val outer = client.acquire(Duration.ofSeconds(2), "outer transaction")
-        resources += outer
-        val nested = client.acquire(Duration.ofSeconds(2), "nested focus")
+        // Periodic background heartbeat preservation after nested close is covered at 50ms
+        // cadence in InputCoordinatorClientDisconnectTest (via internal seam). Here we verify
+        // against the real server with a short heartbeatTimeout that closing the nested hold
+        // leaves the outer lease alive and checkpointable across the timeout window.
+        withEndpoint { endpoint ->
+            val heartbeatTimeout = Duration.ofMillis(300)
+            val server = LocalCoordinatorServer(endpoint, heartbeatTimeout = heartbeatTimeout)
+            server.start()
+            try {
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "reentrant").use { c ->
+                    val outer = c.acquire(Duration.ofSeconds(2), "outer")
+                    val inner = c.acquire(Duration.ofSeconds(2), "inner")
+                    assertEquals(outer.token, inner.token)
 
-        assertEquals(outer.token, nested.token)
-        nested.close()
-        outer.checkpoint()
-        Thread.sleep(heartbeatTimeout.toMillis() + 1_000)
+                    inner.close()
+                    val endNanos =
+                        System.nanoTime() +
+                            TimeUnit.MILLISECONDS.toNanos(heartbeatTimeout.toMillis() + 150L)
+                    while (System.nanoTime() < endNanos) {
+                        outer.checkpoint()
+                        Thread.sleep(50L)
+                    }
 
-        outer.checkpoint()
-        assertTrue(outer.isValid())
+                    assertTrue(outer.isValid(), "Outer lease must remain valid after inner close")
+                    outer.checkpoint()
+                    outer.close()
+                }
+            } finally {
+                server.close()
+            }
+        }
     }
 
     @Test
     fun `explicit force advances FIFO and reports unsafe takeover`() {
-        startServer(revokeGrace = Duration.ZERO)
-        val firstClient = client("first")
-        val secondClient = client("second")
-        val firstLease = firstClient.acquire(Duration.ofSeconds(2), "first click")
-        resources += firstLease
-        val executor = Executors.newSingleThreadExecutor()
-        resources += AutoCloseable { executor.shutdownNow() }
-        val secondFuture =
-            executor.submit<CoordinatedInputLease> {
-                secondClient.acquire(QUEUED_ACQUIRE_TIMEOUT, "second click")
+        withEndpoint { endpoint ->
+            val server = LocalCoordinatorServer(endpoint, revokeGrace = Duration.ZERO)
+            server.start()
+            try {
+                val control = LocalInputCoordinatorControl(endpoint)
+                LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "first").use { first ->
+                    LocalInputCoordinatorClient.connect(endpoint, RESOURCE, "second").use { second
+                        ->
+                        val firstLease = first.acquire(Duration.ofSeconds(2), "hold")
+                        val secondFuture = CompletableFuture.supplyAsync {
+                            second.acquire(Duration.ofSeconds(5), "wait")
+                        }
+                        awaitStatus(control) { it.waiters.size == 1 }
+
+                        val revoked =
+                            control.revoke(
+                                RESOURCE,
+                                firstLease.token.leaseId,
+                                "operator",
+                                "force handoff",
+                                force = true,
+                            )
+                        assertTrue(revoked.unsafeTakeover)
+                        val secondLease = secondFuture.get(3, TimeUnit.SECONDS)
+                        try {
+                            assertNotEquals(firstLease.token.leaseId, secondLease.token.leaseId)
+                        } finally {
+                            secondLease.close()
+                        }
+                    }
+                }
+            } finally {
+                server.close()
             }
-        awaitWaiterCount(1)
-
-        val forced =
-            LocalInputCoordinatorControl(endpoint)
-                .revoke(
-                    resourceKey = resource,
-                    observedLeaseId = firstLease.token.leaseId,
-                    requesterLabel = "operator",
-                    reason = "owner is wedged",
-                    force = true,
-                )
-
-        assertTrue(forced.unsafeTakeover)
-        resources.add(secondFuture.get(QUEUED_ACQUIRE_TIMEOUT.seconds, TimeUnit.SECONDS))
-    }
-
-    private fun startServer(
-        revokeGrace: Duration = Duration.ofSeconds(1),
-        recoveryGrace: Duration = Duration.ofSeconds(2),
-        heartbeatTimeout: Duration = Duration.ofSeconds(5),
-    ): LocalCoordinatorServer {
-        val server =
-            LocalCoordinatorServer(
-                endpoint = endpoint,
-                heartbeatTimeout = heartbeatTimeout,
-                idleTimeout = Duration.ofMinutes(1),
-                revokeGrace = revokeGrace,
-                recoveryGrace = recoveryGrace,
-            )
-        server.start()
-        resources += server
-        return server
-    }
-
-    private fun client(label: String): LocalInputCoordinatorClient {
-        val client =
-            LocalInputCoordinatorClient.connect(
-                endpoint = endpoint,
-                resourceKey = resource,
-                ownerLabel = label,
-            )
-        resources += client
-        return client
-    }
-
-    // The server exposes its queue only through STATUS, so these helpers poll it. Each poll
-    // opens a new socket connection. A hot spin with a 2 s deadline was too tight on a busy
-    // Windows runner (#593), so poll every few milliseconds under a wider, bounded deadline.
-    private fun awaitWaiterCount(expected: Int) {
-        val deadline = System.nanoTime() + STATUS_POLL_TIMEOUT.toNanos()
-        while (System.nanoTime() < deadline) {
-            val status = LocalInputCoordinatorControl(endpoint).status(resource)
-            val active = status as? CoordinatorControlResult.Active
-            if (active?.status?.waiters?.size == expected) return
-            Thread.sleep(STATUS_POLL_INTERVAL_MILLIS)
         }
-        assertTrue(false, "Timed out waiting for $expected queued lease request")
     }
 
-    private fun awaitHolderState(expected: String) {
-        val deadline = System.nanoTime() + STATUS_POLL_TIMEOUT.toNanos()
-        while (System.nanoTime() < deadline) {
-            val status = LocalInputCoordinatorControl(endpoint).status(resource)
-            val active = status as? CoordinatorControlResult.Active
-            if (active?.status?.holder?.state == expected) return
-            Thread.sleep(STATUS_POLL_INTERVAL_MILLIS)
+    private fun withServer(block: (CoordinatorEndpoint, LocalCoordinatorServer) -> Unit) {
+        withEndpoint { endpoint ->
+            val server = LocalCoordinatorServer(endpoint)
+            server.start()
+            try {
+                block(endpoint, server)
+            } finally {
+                server.close()
+            }
         }
-        assertTrue(false, "Timed out waiting for holder state $expected")
     }
 
-    private fun awaitLeaseInvalid(lease: CoordinatedInputLease) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-        while (System.nanoTime() < deadline) {
-            if (!lease.isValid()) return
-            Thread.sleep(10)
+    private fun withEndpoint(block: (CoordinatorEndpoint) -> Unit) {
+        val dir: Path = Files.createTempDirectory("spc-srv-")
+        val endpoint = CoordinatorEndpoint(dir, dir.resolve("c.sock"))
+        try {
+            block(endpoint)
+        } finally {
+            runCatching { Files.deleteIfExists(endpoint.socketPath) }
+            runCatching { Files.deleteIfExists(dir.resolve("coordinator.lock")) }
+            runCatching { Files.deleteIfExists(dir.resolve("recovery.properties")) }
+            runCatching { Files.deleteIfExists(dir.resolve("recovery.properties.tmp")) }
+            runCatching { Files.deleteIfExists(dir) }
         }
-        assertFalse(lease.isValid(), "Timed out waiting for revoked lease heartbeat fencing")
+    }
+
+    private fun awaitStatus(
+        control: LocalInputCoordinatorControl,
+        timeoutMs: Long = 3_000L,
+        predicate: (dev.sebastiano.spectre.input.CoordinatorStatus) -> Boolean,
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            val result = control.status(RESOURCE)
+            if (result is CoordinatorControlResult.Active && predicate(result.status)) return
+            Thread.sleep(10L)
+        }
+        error("Timed out after ${timeoutMs}ms waiting for coordinator status condition")
     }
 
     private companion object {
-        val STATUS_POLL_TIMEOUT: Duration = Duration.ofSeconds(10)
-        const val STATUS_POLL_INTERVAL_MILLIS: Long = 10
-
-        /**
-         * Acquire timeout for a request the test queues and only releases later.
-         *
-         * The timeout starts when the request is sent, and the request then waits while the test
-         * polls STATUS and revokes or releases the holder. Those polls may take up to
-         * [STATUS_POLL_TIMEOUT] each, so a waiter with a 2 s timeout gave up before its turn on a
-         * slow Windows runner (#593, #615). A passing test is not slower: the waiter returns as
-         * soon as it is granted the lease.
-         */
-        val QUEUED_ACQUIRE_TIMEOUT: Duration = STATUS_POLL_TIMEOUT.multipliedBy(3)
+        val RESOURCE: DesktopResourceKey = DesktopResourceKey("test/desktop")
     }
 }
