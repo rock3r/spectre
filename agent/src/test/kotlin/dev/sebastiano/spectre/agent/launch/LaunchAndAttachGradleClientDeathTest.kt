@@ -6,12 +6,12 @@ import dev.sebastiano.spectre.agent.ExperimentalSpectreAgentApi
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import org.junit.jupiter.api.io.TempDir
 
 /**
  * Verifies that when a Gradle-ish client dies before any app JVM is discovered, [LaunchAndAttach]
@@ -19,7 +19,14 @@ import org.junit.jupiter.api.io.TempDir
  * discovery name filter.
  */
 class LaunchAndAttachGradleClientDeathTest {
-    @TempDir lateinit var tempDir: Path
+    private val tempDir: Path = Files.createTempDirectory("spectre-launch-gradle-client-death-")
+
+    @AfterTest
+    fun cleanUp() {
+        // Best-effort cleanup: on Windows, cmd.exe/ping.exe can briefly hold stdout/stderr handles
+        // open after exit.
+        runCatching { tempDir.toFile().deleteRecursively() }
+    }
 
     @Test
     fun `gradle client exiting before app jvm discovery surfaces process exit and stderr`() {

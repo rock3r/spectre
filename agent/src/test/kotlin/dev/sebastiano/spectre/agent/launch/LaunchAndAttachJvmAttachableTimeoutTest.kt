@@ -6,18 +6,25 @@ import dev.sebastiano.spectre.agent.ExperimentalSpectreAgentApi
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import org.junit.jupiter.api.io.TempDir
 
 /**
  * Verifies #386 diagnostics when a Gradle-ish client remains alive past `jvmAttachableMs` with no
  * matching app JVM discovered.
  */
 class LaunchAndAttachJvmAttachableTimeoutTest {
-    @TempDir lateinit var tempDir: Path
+    private val tempDir: Path = Files.createTempDirectory("spectre-launch-jvm-attach-timeout-")
+
+    @AfterTest
+    fun cleanUp() {
+        // Best-effort cleanup: on Windows, killed cmd.exe/ping.exe descendants can briefly hold
+        // stdout/stderr handles open after LaunchAndAttach teardown returns.
+        runCatching { tempDir.toFile().deleteRecursively() }
+    }
 
     @Test
     fun `live gradle client without matching app jvm throws actionable jvm attachable timeout`() {
