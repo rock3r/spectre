@@ -79,7 +79,6 @@ class InputCoordinatorClientDisconnectTest {
     @Test
     fun `unacknowledged cancellation after interrupted acquisition closes the sentinel session`() {
         val acquireRead = CountDownLatch(1)
-        val releaseAcquire = CountDownLatch(1)
         withMockCoordinator(
             resourceName = "test/interrupt-unacked-cancel",
             serverScript = { server ->
@@ -87,7 +86,9 @@ class InputCoordinatorClientDisconnectTest {
                     val request = server.codec.read(channel)
                     assertEquals(CoordinatorWireKind.ACQUIRE, request.kind)
                     acquireRead.countDown()
-                    releaseAcquire.await(5, TimeUnit.SECONDS)
+                    // Keep the ACQUIRE channel open until the interrupted client closes it so
+                    // the caller reliably observes InterruptedIOException rather than EOF.
+                    server.codec.readOrNull(channel)
                 }
                 // Drop CANCEL without response.
                 server.acceptAndDrop(CoordinatorWireKind.CANCEL)
@@ -104,7 +105,6 @@ class InputCoordinatorClientDisconnectTest {
                 }
             assertTrue(acquireRead.await(2, TimeUnit.SECONDS), "Server did not read ACQUIRE")
             caller.interrupt()
-            releaseAcquire.countDown()
             caller.join(3_000L)
             assertFalse(caller.isAlive, "Caller thread did not finish after interrupt")
 
